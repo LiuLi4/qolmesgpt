@@ -5,7 +5,16 @@ import {setImmediate} from 'node:timers/promises';
 import {designerScript,designerMarkup,workspaceSourcesMarkup,workspaceRail} from '../dist/workspace-designer.js';
 function setup(){
  const els=new Map();const elements=(selector)=>nodes[selector]||[];const nodes={};let requests=[];let payload={version:0,connectionId:'c',nodes:[{externalGroupId:'g',fullPath:'acme',x:80,y:80,repositories:[{externalProjectId:'p',pathWithNamespace:'acme/api',branch:'main'}]}]};let failure=false;let selected;let pendingSave=null;let releaseSave;let pendingLoad=null;let releaseLoad;let loadError=false;let directoryPages=1;
- function el(id){if(!els.has(id))els.set(id,{id,value:'',hidden:false,disabled:false,textContent:'',style:{},dataset:{},listeners:{},classList:{toggle(){}},setAttribute(k,v){this[k]=v},addEventListener(e,cb){(this.listeners[e]??=[]).push(cb)},click(){for(const cb of [...(this.listeners.click||[])])cb.call(this,{})},change(v){this.value=v;for(const cb of [...(this.listeners.change||[])])cb.call(this,{})},get innerHTML(){return this.html||''},set innerHTML(v){this.html=v;const configs={ 'repository-nodes':['[data-node]',/data-node="([^"]+)"/g,'node'],'workspace-choices':['[data-workspace-choice]',/data-workspace-choice="([^"]+)"/g,'workspaceChoice'],'repository-projects':['[data-project-branch]',/data-project-branch="([^"]+)"/g,'projectBranch']};if(configs[id]){const [selector,regex,key]=configs[id];nodes[selector]=[...v.matchAll(regex)].map((m)=>{els.delete(id+'-'+m[1]);const e=el(id+'-'+m[1]);e.dataset[key]=m[1];return e})}}});return els.get(id)}
+ function el(id){if(!els.has(id))els.set(id,{id,value:'',hidden:false,disabled:false,textContent:'',style:{},dataset:{},listeners:{},classList:{toggle(){}},setAttribute(k,v){this[k]=v},addEventListener(e,cb){(this.listeners[e]??=[]).push(cb)},click(){for(const cb of [...(this.listeners.click||[])])cb.call(this,{})},change(v){this.value=v;for(const cb of [...(this.listeners.change||[])])cb.call(this,{})},get innerHTML(){return this.html||''},set innerHTML(v){this.html=v;const configs={ 'repository-nodes':['[data-node]',/data-node="([^"]+)"/g,'node'],'workspace-choices':['[data-workspace-choice]',/data-workspace-choice="([^"]+)"/g,'workspaceChoice'],'repository-projects':['[data-project-branch]',/data-project-branch="([^"]+)"/g,'projectBranch']};if(id==='repository-projects'){
+      nodes['[data-project]']=Array.from(v.matchAll(/data-project="([^"]+)"( checked)?/g), ([,project,checked])=>{
+        const key='project-checkbox-'+project;
+        els.delete(key);
+        const box=el(key);
+        box.dataset.project=project;
+        box.checked=Boolean(checked);
+        return box;
+      });
+    }if(configs[id]){const [selector,regex,key]=configs[id];nodes[selector]=[...v.matchAll(regex)].map((m)=>{els.delete(id+'-'+m[1]);const e=el(id+'-'+m[1]);e.dataset[key]=m[1];return e})}}});return els.get(id)}
  for(const m of (designerMarkup+workspaceSourcesMarkup+workspaceRail).matchAll(/id="([^"]+)"/g))el(m[1]);
  const context={document:{getElementById:el,querySelectorAll:elements},esc:(x)=>String(x??'').replaceAll('<','&lt;'),fetch:async(url,options)=>{requests.push({url,options});let data;if(url.includes('/repository-groups')){if(!options){if(pendingLoad)await pendingLoad;if(loadError)return {ok:false,json:async()=>({message:'load failed'})}}if(options?.method==='PUT'){if(pendingSave)await pendingSave;if(failure)return {ok:false,json:async()=>({message:'conflict'})};const body=JSON.parse(options.body);payload={...payload,version:payload.version+1,nodes:body.nodes};}data=payload;}else if(url.includes('/repository-catalog'))data={items:[{id:'p',pathWithNamespace:'acme/api',defaultBranch:'main'}]};else if(url.includes('/repository-branches'))data={items:[{name:'main'},{name:'branch-'+new URL(url,'http://local').searchParams.get('page')}],nextPage:Number(new URL(url,'http://local').searchParams.get('page'))<directoryPages?Number(new URL(url,'http://local').searchParams.get('page'))+1:null};else {const page=Number(new URL(url,'http://local').searchParams.get('page'));data={items:[{id:'g',fullPath:'acme'},{id:'g2',fullPath:'second'},{id:'group-'+page,fullPath:'group-'+page}],nextPage:page<directoryPages?page+1:null}};return {ok:true,json:async()=>JSON.parse(JSON.stringify(data))}}};
  runInNewContext(designerScript+'; var instance=createWorkspaceDesigner({onSelect:function(id){picked=id},onNew:function(){newCalls++}})',Object.assign(context,{picked:'',newCalls:0}));
@@ -71,4 +80,37 @@ test('Group selector orders full paths alphabetically and keeps a saved Group se
   const labels = Array.from(select.innerHTML.matchAll(/<option value="[^"]*">([^<]*)<\/option>/g), match => match[1]);
   assert.deepEqual(labels, ['选择 Group…', 'acme', 'group-1', 'Org/backend', 'second']);
   assert.equal(select.value, 'saved');
+});
+
+test('Group and repository choices track the current Workspace draft', async () => {
+  const f = setup();
+  f.ui.render({workspaces: [{id: 'w', group: 'acme', repositories: []}]}, 'w');
+  await setImmediate();
+  f.el('add-group-node').click();
+  await setImmediate();
+  const groups = f.el('repository-group-select');
+  assert.doesNotMatch(groups.innerHTML, /value="g"/);
+  groups.change('g2');
+  await setImmediate();
+  assert.equal(f.elements('[data-project]').length, 0);
+  f.elements('[data-node]')[0].click();
+  await setImmediate();
+  assert.doesNotMatch(groups.innerHTML, /value="g2"/);
+  assert.equal(groups.value, 'g');
+  const projects = f.el('repository-projects');
+  assert.doesNotMatch(projects.innerHTML.split('可选仓库</h5>')[1], /acme\/api/);
+  const selected = f.elements('[data-project]')[0];
+  selected.checked = false;
+  selected.change();
+  assert.match(projects.innerHTML.split('可选仓库</h5>')[1], /acme\/api/);
+  f.el('remove-group-node').click();
+  f.elements('[data-node]')[0].click();
+  await setImmediate();
+  assert.match(groups.innerHTML, /value="g"/);
+  const available = f.elements('[data-project]')[0];
+  available.checked = true;
+  available.change();
+  await setImmediate();
+  assert.equal(f.elements('[data-project-branch]').length, 1);
+  assert.doesNotMatch(projects.innerHTML.split('可选仓库</h5>')[1], /acme\/api/);
 });

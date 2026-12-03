@@ -21,7 +21,8 @@ async function loadGroups(ownGeneration){var page=1,items=[];for(var n=0;n<1000;
 function groupSelect(){
   var node=nodes[selected];
   if(!node)return;
-  var options=groups.slice();
+  var usedGroups=new Set(nodes.filter(other=>other!==node).map(other=>other.externalGroupId));
+  var options=groups.filter(group=>!usedGroups.has(group.id));
   if(node.externalGroupId&&!options.some(group=>group.id===node.externalGroupId)){
     options.push({id:node.externalGroupId,fullPath:node.fullPath});
   }
@@ -32,8 +33,40 @@ function groupSelect(){
   select.value=node.externalGroupId||'';
 }
 async function loadCatalog(){var index=selected,n=nodes[index],ownGeneration=generation,ownCatalog=++catalogGeneration;if(!n)return;catalog=[];el('repository-projects').innerHTML=n.externalGroupId?'正在读取仓库…':'先选择 GitLab Group';if(!n.externalGroupId)return;try{var items=[],page=1,data;for(var count=0;count<1000;count++){data=await request(endpoint('repository-catalog?groupId='+encodeURIComponent(n.externalGroupId)+'&page='+page));if(ownGeneration!==generation||ownCatalog!==catalogGeneration)return;items=items.concat(data.items||[]);if(!data.nextPage)break;if(data.nextPage<=page)throw new Error('仓库分页无效');page=data.nextPage}if(ownGeneration!==generation||ownCatalog!==catalogGeneration||selected!==index)return;catalog=items;renderProjects();if(data.nextPage)message('目录达到 100000 个仓库上限，结果不完整')}catch(error){if(ownGeneration===generation&&ownCatalog===catalogGeneration)el('repository-projects').textContent=error.message}}
-function renderProjects(){var node=nodes[selected];if(!node)return;el('repository-projects').innerHTML=catalog.map(function(p){var chosen=node.repositories.find(function(r){return r.externalProjectId===p.id});var choices=(branchOptions[p.id]||[]).slice();if(chosen&&!choices.includes(chosen.branch))choices.unshift(chosen.branch);if(!choices.includes(p.defaultBranch))choices.push(p.defaultBranch);return '<div class="editor-project"><label><input type="checkbox" data-project="'+esc(p.id)+'" '+(chosen?'checked':'')+' />'+esc(p.pathWithNamespace)+'</label>'+(chosen?'<select data-project-branch="'+esc(p.id)+'" aria-label="'+esc(p.pathWithNamespace)+' 调查分支">'+choices.map(function(b){return '<option value="'+esc(b)+'" '+(b===chosen.branch?'selected':'')+'>'+esc(b)+'</option>'}).join('')+'</select>':'')+'</div>'}).join('')||'<p class="muted">该 Group 暂无可读取的仓库。</p>';
-document.querySelectorAll('[data-project]').forEach(function(box){box.addEventListener('change',function(){if(busy||!loaded)return;var p=catalog.find(function(p){return p.id===box.dataset.project});if(!p)return;node.repositories=node.repositories.filter(function(r){return r.externalProjectId!==p.id});if(box.checked){node.repositories.push({externalProjectId:p.id,pathWithNamespace:p.pathWithNamespace,branch:p.defaultBranch});loadBranches(p.id)}markDirty();renderProjects();renderNodes()})});document.querySelectorAll('[data-project-branch]').forEach(function(select){select.addEventListener('focus',function(){loadBranches(select.dataset.projectBranch)});select.addEventListener('change',function(){if(busy||!loaded)return;var r=node.repositories.find(function(r){return r.externalProjectId===select.dataset.projectBranch});if(r){r.branch=select.value;markDirty();renderNodes()}})});lockEditing()}
+function renderProjects(){
+  var node=nodes[selected];
+  if(!node)return;
+  var usedProjects=new Set(nodes.flatMap(other=>other.repositories.map(repo=>repo.externalProjectId)));
+  var byId=new Map(catalog.map(project=>[project.id,project]));
+  var selectedRows=node.repositories.map(function(repo){
+    var id=repo.externalProjectId;
+    var branches=new Set([repo.branch,...(branchOptions[id]||[])]);
+    var project=byId.get(id);
+    if(project)branches.add(project.defaultBranch);
+    var options=Array.from(branches,branch=>'<option value="'+esc(branch)+'" '+(branch===repo.branch?'selected':'')+'>'+esc(branch)+'</option>').join('');
+    return '<div class="editor-project"><label><input type="checkbox" data-project="'+esc(id)+'" checked />'+esc(repo.pathWithNamespace)+'</label><select data-project-branch="'+esc(id)+'" aria-label="'+esc(repo.pathWithNamespace)+' 调查分支">'+options+'</select></div>';
+  });
+  var availableRows=Array.from(byId.values()).filter(project=>!usedProjects.has(project.id)).map(function(project){
+    return '<div class="editor-project"><label><input type="checkbox" data-project="'+esc(project.id)+'" />'+esc(project.pathWithNamespace)+'</label></div>';
+  });
+  el('repository-projects').innerHTML=(selectedRows.length?'<h5>已选仓库</h5>'+selectedRows.join(''):'')+
+    '<h5>可选仓库</h5>'+(availableRows.join('')||'<p class="muted">该 Group 暂无可选仓库。</p>');
+  document.querySelectorAll('[data-project]').forEach(function(box){
+    box.addEventListener('change',function(){
+      if(busy||!loaded)return;
+      var id=box.dataset.project;
+      if(box.checked){
+        var project=byId.get(id);
+        if(!project||usedProjects.has(id))return;
+        node.repositories.push({externalProjectId:id,pathWithNamespace:project.pathWithNamespace,branch:project.defaultBranch});
+        loadBranches(id);
+      }else{
+        node.repositories=node.repositories.filter(repo=>repo.externalProjectId!==id);
+      }
+      markDirty();renderProjects();renderNodes();
+    });
+  });
+document.querySelectorAll('[data-project-branch]').forEach(function(select){select.addEventListener('focus',function(){loadBranches(select.dataset.projectBranch)});select.addEventListener('change',function(){if(busy||!loaded)return;var r=node.repositories.find(function(r){return r.externalProjectId===select.dataset.projectBranch});if(r){r.branch=select.value;markDirty();renderNodes()}})});lockEditing()}
 async function loadBranches(id){if(branchOptions[id])return;var ownGeneration=generation,index=selected;try{var page=1,items=[];for(var n=0;n<1000;n++){var data=await request(endpoint('repository-branches?projectId='+encodeURIComponent(id)+'&page='+page));items=items.concat((data.items||[]).map(function(b){return b.name}));if(!data.nextPage)break;if(n===999)throw new Error('分支目录超过 1000 页，无法完整加载');page=data.nextPage}if(ownGeneration!==generation||index!==selected)return;branchOptions[id]=items;renderProjects()}catch(error){if(ownGeneration===generation)message('分支列表读取失败：'+error.message)}}
 function selectNode(index){if(busy||!loaded)return;selected=index;renderNodes();groupSelect();loadCatalog();}
 async function load(){var ownGeneration=++generation;selected=-1;nodes=[];dirty=false;busy=false;loaded=false;branchOptions={};lockEditing();renderNodes();el('save-repository-canvas').disabled=true;if(!workspaceId){message('请先选择或新建 Workspace');return}message('正在加载仓库配置…');try{var data=await request(endpoint('repository-groups'));if(ownGeneration!==generation)return;version=data.version;connectionId=data.connectionId;nodes=data.nodes||[];loaded=true;el('save-repository-canvas').disabled=false;renderNodes();message(nodes.length?'点击 Group 节点编辑仓库与调查分支':'点击“＋ Group 仓库”开始配置');await loadGroups(ownGeneration)}catch(error){if(ownGeneration===generation){message(error.message);el('save-repository-canvas').disabled=true}}}
