@@ -9,7 +9,7 @@ export const repositorySourcesMarkup = `<section class="card" id="repository-sou
 <div class="section-title"><h3>仓库日志数据源</h3><button class="button ghost" id="reload-source-rows">刷新配置</button></div>
 <p class="muted" id="source-list-status" role="status"></p><div id="repository-source-rows"></div>
 <section id="legacy-source-section" hidden><h4>历史数据源</h4><p class="muted">选择归属仓库后，原数据源的消费进度与任务历史将保留。</p><div id="legacy-source-rows"></div></section>
-<section class="repository-source-editor" id="repository-source-editor" hidden aria-labelledby="source-editor-heading">
+<dialog class="workspace-dialog repository-source-editor" id="repository-source-editor" aria-labelledby="source-editor-heading">
 <div class="section-title"><h4 id="source-editor-heading" tabindex="-1"></h4><button class="button ghost" id="close-source-editor">关闭配置</button></div>
 <div class="field"><label for="project-connection">SLS Project 连接</label><select id="project-connection"></select></div>
 <button class="button ghost" id="renew-project-connection" hidden>更新连接凭据</button>
@@ -23,27 +23,33 @@ export const repositorySourcesMarkup = `<section class="card" id="repository-sou
 <button class="button primary" id="save-project-connection">验证并保存连接</button></div>
 <div id="logstore-directory" hidden><div class="field"><label for="store-search">搜索 Logstore</label><div class="toolbar"><input type="search" id="store-search"><button class="button" id="search-stores">搜索</button></div></div>
 <div id="store-options"></div><div class="toolbar"><button class="button ghost" id="more-stores" hidden>加载更多</button><button class="button primary" id="bind-stores" disabled>绑定所选 Logstore</button></div></div>
-<p id="source-editor-status" role="status" aria-live="polite"></p></section></section>`;
+<p id="source-editor-status" role="status" aria-live="polite"></p></dialog></section>`;
 
 export const repositorySourcesStyles = `
 #repository-sources-panel{margin-bottom:16px}#repository-sources-panel h4{margin:0}
 #repository-sources-panel .workspace{gap:12px;align-items:flex-start}
 .repo-source-meta{font-size:12px;color:var(--muted);margin-top:4px}
 .source-monitor-link{display:block;border:0;background:transparent;text-align:left;text-decoration:underline;text-underline-offset:3px;padding:6px 0;overflow-wrap:anywhere;color:inherit;cursor:pointer}
-.repository-source-editor,#legacy-source-section{margin-top:20px;padding-top:18px;border-top:1px solid var(--border)}
-.repository-source-editor .field{margin-bottom:12px}.repository-source-editor .toolbar input{flex:1;min-width:140px}
+#legacy-source-section{margin-top:20px;padding-top:18px;border-top:1px solid var(--border)}
+.repository-source-editor h4{font-size:18px;overflow-wrap:anywhere}.repository-source-editor .field{margin-bottom:12px}.repository-source-editor .toolbar input{flex:1;min-width:140px}
 #store-options{display:grid;gap:8px;margin:16px 0;max-height:320px;overflow:auto}
 #store-options label{display:flex;align-items:baseline;gap:8px;overflow-wrap:anywhere}
 #source-list-status:empty,#source-editor-status:empty{display:none}
 #legacy-source-rows select{max-width:100%;padding:6px}
 `;
 
+export function logSourceName(source: Pick<LogSource, "logstore" | "project">, repositoryPath?: string) {
+  const stream = source.logstore + " / " + source.project;
+  return repositoryPath ? repositoryPath + " · " + stream : stream;
+}
+
 // Embedded in the served page. Keep runtime dependencies inside the function or pass them in.
-export function createRepositorySources(escape: (value: string) => string, monitor: (sourceId: string) => void, refreshState: () => Promise<void>) {
+export function createRepositorySources(escape: (value: string) => string, sourceName: typeof logSourceName, monitor: (sourceId: string) => void, refreshState: () => Promise<void>) {
   const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const button = (id: string) => el<HTMLButtonElement>(id);
   const input = (id: string) => el<HTMLInputElement>(id);
   const connectionSelect = el<HTMLSelectElement>("project-connection");
+  const editor = el<HTMLDialogElement>("repository-source-editor");
   const fields = ["new-project-name", "new-project-endpoint", "new-project-key", "new-project-secret", "new-project-token"];
   let workspaceId = "";
   let ready = false;
@@ -98,20 +104,20 @@ export function createRepositorySources(escape: (value: string) => string, monit
     return source.status === "ENABLED" ? "验证并认领" : "验证、启用并认领";
   }
 
-  function boundSourceRow(source: LogSource) {
+  function boundSourceRow(source: LogSource, repositoryPath: string) {
     const enable = source.status === "PAUSED" ? '<button class="button" data-enable-id="'+escape(source.id)+'">验证并启用</button>' : "";
-    return '<div class="toolbar">'+monitorLink(source)+'<small>'+escape(statusLabels[source.status] || source.status)+'</small>'+enable+'</div>';
+    return '<div class="toolbar">'+monitorLink(source, repositoryPath)+'<small>'+escape(statusLabels[source.status] || source.status)+'</small>'+enable+'</div>';
   }
 
-  function monitorLink(source: LogSource) {
-    return '<button class="source-monitor-link" data-monitor-id="'+escape(source.id)+'">'+escape(source.project)+' / '+escape(source.logstore)+'</button>';
+  function monitorLink(source: LogSource, repositoryPath?: string) {
+    return '<button class="source-monitor-link" data-monitor-id="'+escape(source.id)+'">'+escape(sourceName(source, repositoryPath))+'</button>';
   }
 
   function renderRows() {
     el("repository-source-rows").innerHTML = snapshot.repositories.map(repo =>
       '<div class="workspace"><div><strong class="workspace-name">'+escape(repo.pathWithNamespace)+'</strong><div class="repo-source-meta">'+
       escape(repo.investigationBranch || "")+' · '+(repo.sources.length ? repo.sources.length+" 个日志源" : "尚未绑定 Logstore")+'</div>'+
-      repo.sources.map(boundSourceRow).join("")+'</div><button class="button" data-configure-repo="'+escape(repo.projectId)+'">配置日志源</button></div>'
+      repo.sources.map(source => boundSourceRow(source, repo.pathWithNamespace)).join("")+'</div><button class="button" aria-haspopup="dialog" aria-controls="repository-source-editor" data-configure-repo="'+escape(repo.projectId)+'">配置日志源</button></div>'
     ).join("");
     el("legacy-source-section").hidden = !snapshot.legacySources.length;
     const options = '<option value="">选择归属仓库…</option>'+snapshot.repositories.map(repo =>
@@ -124,9 +130,9 @@ export function createRepositorySources(escape: (value: string) => string, monit
     el("legacy-source-rows").innerHTML = snapshot.legacySources.map(source => {
       const duplicate = (streamCounts.get(JSON.stringify([source.project, source.logstore])) ?? 0) > 1;
       const id = duplicate || source.ownedByProjectId ? '<small>源 ID '+escape(source.id)+'</small>' : '';
-      const details = '<div>'+monitorLink(source)+'<small>'+escape(source.endpoint)+' · '+escape(statusLabels[source.status] || source.status)+'</small>'+id+'</div>';
+      const owner = source.ownedByProjectId ? snapshot.repositories.find(repo => repo.projectId === source.ownedByProjectId) : undefined;
+      const details = '<div>'+monitorLink(source, owner?.pathWithNamespace)+'<small>'+escape(source.endpoint)+' · '+escape(statusLabels[source.status] || source.status)+'</small>'+id+'</div>';
       if (source.ownedByProjectId) {
-        const owner = snapshot.repositories.find(repo => repo.projectId === source.ownedByProjectId);
         return '<div class="workspace">'+details+'<small>此日志流已由'+escape(owner?.pathWithNamespace || "已移出的仓库")+'接管，可查看本条历史记录。</small></div>';
       }
       const notice = duplicate ? '<small>认领此源将暂停同一日志流的其他历史源，保留各自的检查点。</small>' : '';
@@ -140,8 +146,8 @@ export function createRepositorySources(escape: (value: string) => string, monit
       if (!repo) return;
       projectId = repo.projectId;
       clearForm();
-      el("repository-source-editor").hidden = false;
       el("source-editor-heading").textContent = "配置日志源 · " + repo.pathWithNamespace;
+      editor.showModal();
       el("source-editor-heading").focus();
       connectionId = snapshot.connections.some(c => c.id === connectionId) ? connectionId : snapshot.connections[0]?.id || "";
       renderConnections();
@@ -262,7 +268,7 @@ export function createRepositorySources(escape: (value: string) => string, monit
     projectId = "";
     clearForm();
     resetDirectory();
-    el("repository-source-editor").hidden = true;
+    if (editor.open) editor.close();
     el("source-editor-status").textContent = "";
   }
 
@@ -286,6 +292,10 @@ export function createRepositorySources(escape: (value: string) => string, monit
   }
 
   button("reload-source-rows").addEventListener("click", () => { if (!mutating) void load(); });
+  editor.addEventListener("cancel", event => {
+    event.preventDefault();
+    if (!mutating) closeEditor();
+  });
   button("close-source-editor").addEventListener("click", () => { if (!mutating) closeEditor(); });
   connectionSelect.addEventListener("change", () => { connectionId = connectionSelect.value; clearForm(); selectConnection(); });
   button("search-stores").addEventListener("click", () => { if (!mutating) void browse(); });

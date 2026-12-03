@@ -364,6 +364,18 @@ test("repositories share a saved SLS connection, bind checked stores across page
   assert.match(el("repository-source-rows").innerHTML,/acme\/web/);
   assert.match(el("repository-source-rows").innerHTML,/尚未绑定/);
   repo("ready-api").click();
+  const dialog = el("repository-source-editor");
+  assert.equal(dialog.open, true);
+  assert.match(el("source-editor-heading").textContent, /acme\/ready\/api/);
+  el("new-project-secret").input("discard");
+  dialog.dispatch("cancel");
+  assert.equal(dialog.open, false);
+  assert.equal(el("new-project-secret").value, "");
+  repo("web").click();
+  assert.match(el("source-editor-heading").textContent, /acme\/web/);
+  el("close-source-editor").click();
+  assert.equal(dialog.open, false);
+  repo("ready-api").click();
   el("new-project-name").input("shared-logs");
   el("new-project-endpoint").input("https://cn-shanghai.log.aliyuncs.com");
   el("new-project-key").input("test-key");
@@ -385,7 +397,8 @@ test("repositories share a saved SLS connection, bind checked stores across page
   await setImmediate();
   const save = ui.sourceRequests.find(c=>c.url.endsWith("/log-source-bindings"));
   assert.deepEqual(save.body,{projectId:"ready-api",connectionId:"connection-ready",logstores:["first","second","third"]});
-  assert.match(el("repository-source-rows").innerHTML,/shared-logs.*third/s);
+  assert.equal(dialog.open, false);
+  assert.match(el("repository-source-rows").innerHTML,/acme\/ready\/api · third \/ shared-logs/);
   ui.sourceElements("monitor-id").find(e=>e.dataset.monitorId==="ready-third").click();
   assert.match(el("recent-logs").innerHTML,/live-third/);
   assert.match(el("workspace-monitor").innerHTML,/归属仓库 acme\/ready\/api/);
@@ -410,7 +423,7 @@ test("legacy source adoption selects an explicit repository, retains live histor
   const el=id=>ui.elements.get(id);
   el("workspace-tab-sources").click();
   await setImmediate();
-  assert.match(el("legacy-source-rows").innerHTML,/custom-logstore/);
+  assert.match(el("legacy-source-rows").innerHTML,/custom-logstore \/ custom-project/);
   assert.match(el("workspace-monitor").innerHTML,/历史数据源待认领/);
   assert.doesNotMatch(el("legacy-source-rows").innerHTML,/foreign/);
   const select=ui.sourceElements("adopt-repository")[0];
