@@ -99,6 +99,20 @@ test("GitLab instance URLs accept HTTP and HTTPS without embedded credentials", 
   assert.throws(() => normalizeGitLabUrl("http://gitlab.example?token=secret"), /without credentials or query parameters/);
 });
 
+test("PAT verification reports backend DNS failures without saving credentials", async () => {
+  const api = new FakeApi("unused");
+  api.currentUser = async () => {
+    const cause = Object.assign(new Error("lookup failed"), { code: "EAI_AGAIN" });
+    throw new TypeError("fetch failed", { cause });
+  };
+  const { service, connections } = setup({ apiFactory: { create: () => api } });
+  await assert.rejects(
+    service.connectPAT("user", { instanceUrl: "https://gitlab.example", personalAccessToken: "unused" }),
+    /后端无法解析 GitLab 域名 gitlab\.example（EAI_AGAIN）/,
+  );
+  assert.equal(connections.all().length, 0);
+});
+
 test("PAT connections can use an HTTP GitLab instance", async () => {
   const { service, connections } = setup();
   const connection = await service.connectPAT("user-1", {

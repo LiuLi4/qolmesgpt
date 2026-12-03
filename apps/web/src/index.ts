@@ -3,10 +3,14 @@ import { WorkspaceAutomationService } from "@qolmesgpt/control-plane";
 import { PrismaInvestigationStore } from "@qolmesgpt/control-plane";
 import { backfillSls, AliyunSlsConsumerProtocol } from "@qolmesgpt/workers";
 import { GitRepositoryCheckout } from "@qolmesgpt/control-plane";
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { page } from "./ui.js";
 import { closeWebRuntime, getWebRuntime } from "./control-plane.js";
+
+const previewVersion = randomUUID();
+const livePreviewPage = page.replace("<head>", `<head><meta id="preview-version" content="${previewVersion}">`);
 
 const port = Number(process.env.PORT ?? 5050);
 const host = process.env.HOST ?? "127.0.0.1";
@@ -206,8 +210,8 @@ async function cloneSelectedProject(runtime: Awaited<ReturnType<typeof getWebRun
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? `${host}:${port}`}`);
   if (req.method === "GET" && url.pathname === "/") {
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(page);
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    res.end(url.searchParams.get("preview") === "live" ? livePreviewPage : page);
     return;
   }
   if (req.method === "GET" && url.pathname === "/api/health") {
@@ -222,6 +226,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   }
   try {
     if (req.method === "GET" && url.pathname === "/api/state") {
+      res.setHeader("X-Preview-Version", previewVersion);
       sendJson(res, 200, await statePayload(url.searchParams.get("workspaceId") || undefined));
       return;
     }

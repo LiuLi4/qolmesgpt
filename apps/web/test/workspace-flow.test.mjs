@@ -98,12 +98,12 @@ async function openPage(workspaces, sources = [], tasks = []) {
 
 function workspace(id, status = "READY") { return { id, group: `acme/${id}`, relativePath: `groups/${id}`, status, repositories: [{ pathWithNamespace: `acme/${id}/api`, status }], errorMessage: status === "FAILED" ? "1 repository checkout requires attention" : null }; }
 
-test("successful creation is inline and opens the newly selected Workspace detail", async () => {
+test("successful creation opens log setup for the new Workspace before finishing", async () => {
   const first = workspace("first");
   const second = workspace("second");
   const ui = await openPage([first], [{ workspaceId: first.id, project: "first-logs", logstore: "first-store", endpoint: "https://cn-shanghai.log.aliyuncs.com", status: "ENABLED" }]);
   const button = ui.elements.get("create-workspace");
-  ui.elements.get("new-workspace").click();
+  ui.elements.get("rail-new-workspace").click();
   button.click();
   button.click();
   assert.equal(button.disabled, true);
@@ -111,12 +111,22 @@ test("successful creation is inline and opens the newly selected Workspace detai
   // The creation response can precede synchronization; the refreshed state is authoritative.
   ui.completeCreate({ ...second, status: "READY" }, [first, second]);
   await setImmediate();
+  assert.equal(ui.elements.get("workspace-gitlab-step").hidden, true);
+  assert.equal(ui.elements.get("workspace-log-step").hidden, false);
+  assert.match(ui.elements.get("workspace-create-title").textContent, /第二步.*acme\/second/);
+  ui.elements.get("workspace-add-source").click();
+  assert.equal(ui.elements.get("sls-workspace-id").value, second.id);
+  ui.elements.get("back-workspace-sources").click();
+  assert.equal(ui.elements.get("workspace-sources").hidden, true);
+  assert.equal(ui.elements.get("workspace-log-step").hidden, false);
+  ui.elements.get("finish-workspace").click();
   assert.equal(ui.elements.get("workspace-create-page").hidden, true);
+  assert.equal(ui.elements.get("close-workspace-setup").hidden, true);
   assert.equal(ui.elements.get("workspace-activity").hidden, false);
   assert.equal(ui.location.hash, "#projects");
   assert.equal(ui.elements.get("active-workspace").value, second.id);
   assert.match(ui.elements.get("page-title").textContent, /Workspace 详情/);
-  assert.match(ui.elements.get("workspace-opened-feedback").textContent, /acme\/second/);
+  assert.equal(ui.createCalls, 1);
   assert.equal(button.disabled, false);
 });
 
@@ -124,7 +134,7 @@ test("failed synchronization stays in inline creation and reports the failure", 
   const failed = workspace("failed", "FAILED");
   const ui = await openPage([]);
   const button = ui.elements.get("create-workspace");
-  ui.elements.get("new-workspace").click();
+  ui.elements.get("rail-new-workspace").click();
   button.click();
   ui.completeCreate(failed, [failed]);
   await setImmediate();
@@ -137,11 +147,14 @@ test("failed synchronization stays in inline creation and reports the failure", 
 test("workspace creation is hidden until requested and authentication methods are mutually exclusive", async () => {
   const ui = await openPage([workspace("ready")]);
   const createPage = ui.elements.get("workspace-create-page");
+  const backButton = ui.elements.get("close-workspace-setup");
   assert.equal(createPage.hidden, true);
+  assert.equal(backButton.hidden, true);
   assert.match(ui.elements.get("active-workspace").innerHTML, /acme\/ready/);
-  assert.equal(ui.elements.get("new-workspace").hidden, false);
-  ui.elements.get("new-workspace").click();
+  assert.equal(ui.elements.has("new-workspace"), false);
+  ui.elements.get("rail-new-workspace").click();
   assert.equal(createPage.hidden, false);
+  assert.equal(backButton.hidden, false);
   assert.equal(ui.focused, "workspace-create-title");
   assert.equal(ui.elements.get("workspace-activity").hidden, true);
   assert.equal(ui.elements.get("gitlab-pat-field").hidden, false);
@@ -152,11 +165,12 @@ test("workspace creation is hidden until requested and authentication methods ar
   assert.equal(ui.elements.get("gitlab-pat-field").hidden, false);
   assert.equal(ui.elements.get("connect-gitlab").textContent, "使用 PAT 连接");
   ui.elements.get("gitlab-pat").input("fixture-token");
-  ui.elements.get("close-workspace-setup").click();
+  backButton.click();
   assert.equal(createPage.hidden, true);
+  assert.equal(backButton.hidden, true);
   assert.equal(ui.elements.get("workspace-activity").hidden, false);
   assert.equal(ui.elements.get("gitlab-pat").value, "");
-  assert.equal(ui.focused, "new-workspace");
+  assert.equal(ui.focused, "rail-new-workspace");
 });
 
 test("only ready workspaces are selectable and the selected workspace configures its own source", async () => {
@@ -284,7 +298,8 @@ test("log sources are the final Workspace tab and the monitor is outside the glo
   const tabs = page.slice(page.indexOf('id="workspace-tabs"'), page.indexOf('id="workspace-designer"'));
   assert.match(tabs, /workspace-tab-tasks[\s\S]*workspace-tab-designer[\s\S]*workspace-tab-sources/);
   const sources = page.slice(page.indexOf('<section id="workspace-sources"'), page.indexOf('<div id="workspace-activity"'));
-  assert.match(sources, /id="workspace-add-source"/);
+  assert.doesNotMatch(sources, /id="workspace-add-source"|id="workspace-source-list"/);
+  assert.match(page, /id="workspace-log-step" hidden>[\s\S]*?id="workspace-add-source"[\s\S]*?id="finish-workspace"/);
   assert.match(sources, /id="monitor-source" aria-label="切换日志数据源"/);
   assert.match(sources, /当前日志实时详情/);
   assert.match(sources, /原始日志保留在阿里云 SLS；错误日志与调查结果保存到系统数据库/);
@@ -366,7 +381,7 @@ test("Workspace source tab scopes multiple sources, switches live details and ed
   assert.match(ui.elements.get("workspace-monitor").innerHTML, /second-project/);
   assert.match(ui.elements.get("recent-logs").innerHTML, /second-source-log/);
   assert.doesNotMatch(ui.elements.get("recent-logs").innerHTML, /first-source-log/);
-  ui.sourceButtons[1].click();
+  ui.elements.get("configure-current").click();
   assert.equal(ui.location.hash, "#sources");
   assert.equal(ui.elements.get("sls-project").value, "second-project");
   ui.elements.get("sls-logstore").input("edited-store");
@@ -390,7 +405,10 @@ test("Workspace source tab scopes multiple sources, switches live details and ed
 test("adding a Workspace source omits sourceId and retains existing sources after save", async () => {
   const existing = source();
   const ui = await openPage([workspace("ready")], [existing]);
-  ui.elements.get("workspace-tab-sources").click();
+  ui.elements.get("rail-new-workspace").click();
+  ui.elements.get("create-workspace").click();
+  ui.completeCreate(workspace("ready"), [workspace("ready")]);
+  await setImmediate();
   ui.elements.get("workspace-add-source").click();
   assert.equal(ui.elements.get("sls-workspace-id").value, "ready");
   assert.equal(ui.elements.get("sls-access-key-secret").value, "");
@@ -405,7 +423,8 @@ test("adding a Workspace source omits sourceId and retains existing sources afte
   ui.completeSls({ ok: true, connection: { id: added.id }, message: "saved" }, [existing, added]);
   await setImmediate();
   assert.equal(ui.location.hash, "#projects");
-  assert.equal(ui.elements.get("workspace-sources").hidden, false);
+  assert.equal(ui.elements.get("workspace-log-step").hidden, false);
+  assert.equal(ui.elements.get("workspace-sources").hidden, true);
   assert.equal(ui.sourceButtons.length, 2);
   assert.equal(existing.logstore, "custom-logstore");
   assert.equal(ui.elements.get("sls-logstore").value, "new-store");
@@ -419,7 +438,7 @@ test("source tab restores after cancelling inline creation and configuration, an
   ui.elements.get("close-workspace-setup").click();
   assert.equal(ui.elements.get("workspace-sources").hidden, false);
   assert.equal(ui.elements.get("workspace-activity").hidden, true);
-  ui.elements.get("workspace-add-source").click();
+  ui.elements.get("configure-current").click();
   ui.elements.get("sls-logstore").input("discarded");
   ui.elements.get("back-workspace-sources").click();
   assert.equal(ui.location.hash, "#projects");

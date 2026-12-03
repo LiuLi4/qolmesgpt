@@ -99,7 +99,7 @@ export class GitLabService {
       codeVerifier: verifier,
     });
     const api = this.deps.apiFactory.create(record.instanceUrl, token.accessToken);
-    await this.validateAuthenticatedAccess(api);
+    await this.validateAuthenticatedAccess(api, record.instanceUrl);
     const connection = await this.deps.connections.upsert({
       userId,
       instanceUrl: record.instanceUrl,
@@ -116,7 +116,7 @@ export class GitLabService {
     const instanceUrl = normalizeGitLabUrl(input.instanceUrl);
     if (!input.personalAccessToken.trim()) throw new Error("GitLab PAT is required");
     const api = this.deps.apiFactory.create(instanceUrl, input.personalAccessToken);
-    await this.validateAuthenticatedAccess(api);
+    await this.validateAuthenticatedAccess(api, instanceUrl);
     const connection = await this.deps.connections.upsert({
       userId,
       instanceUrl,
@@ -198,8 +198,19 @@ export class GitLabService {
     return this.deps.apiFactory.create(connection.instanceUrl, accessToken);
   }
 
-  private async validateAuthenticatedAccess(api: Awaited<ReturnType<GitLabService["apiFor"]>>): Promise<void> {
-    await api.currentUser();
-    await api.listGroups(1);
+  private async validateAuthenticatedAccess(api: Awaited<ReturnType<GitLabService["apiFor"]>>, instanceUrl: string): Promise<void> {
+    try {
+      await api.currentUser();
+      await api.listGroups(1);
+    } catch (error) {
+      if (!(error instanceof TypeError) || error.message !== "fetch failed") throw error;
+      const host = new URL(instanceUrl).host;
+      const cause = error.cause;
+      const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
+      if (code === "EAI_AGAIN" || code === "ENOTFOUND") {
+        throw new Error(`后端无法解析 GitLab 域名 ${host}（${code}）。请检查运行环境的 DNS、出站允许列表及内网连接。`);
+      }
+      throw new Error(`后端无法连接 GitLab（${host}）。请检查运行环境的代理及到该实例的网络连接。内网实例需要可用的内网路由和 DNS。`);
+    }
   }
 }
