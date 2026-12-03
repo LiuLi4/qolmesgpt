@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { logFields } from "../detection/aggregation.js";
+import { correlationIdentity, logFields } from "../detection/aggregation.js";
 import { Prisma } from "../generated/prisma/client.js";
 
 export interface EvidenceSummary {
@@ -26,11 +26,17 @@ function signature(value: unknown): string {
   const f = evidenceFields(value);
   return JSON.stringify([f.service, f.component, f.tenantId ?? f.tenant, f.msg ?? f.message, f.status, f.errorCode ?? object(f.err).code, f.route ?? f.routeTemplate ?? f.path]);
 }
+export function evidenceCorrelation(value: unknown) {
+  const entry = object(value);
+  const fields = evidenceFields(value);
+  return correlationIdentity({
+    traceId: entry.traceId ?? fields.traceId ?? fields.trace_id,
+    requestId: entry.requestId ?? fields.requestId ?? fields.request_id,
+    service: fields.service,
+  });
+}
 export function requestKey(value: unknown): string {
-  const entry = object(value); const f = evidenceFields(value);
-  const trace = entry.traceId ?? f.traceId ?? f.trace_id;
-  const request = entry.requestId ?? f.requestId ?? f.request_id;
-  return String(entry.correlationKey || (trace ? `trace:${trace}` : request ? `request:${f.service ?? ""}:${request}` : entry.eventId ?? ""));
+  return evidenceCorrelation(value).correlationKey ?? String(object(value).eventId ?? "");
 }
 function time(value: unknown): string {
   const e = object(value); const f = evidenceFields(value);
@@ -59,6 +65,11 @@ export function prioritizeEvidence(values: readonly unknown[]): unknown[] {
   return [...first, ...diagnostic, ...linked, ...diverse, ...rest];
 }
 
+export function evidenceIdOf(value: unknown): string {
+  const entry = object(value);
+  return String(entry.eventId ?? entry.evidenceId ?? `context:${createHash("sha256").update(JSON.stringify([entry.sourceId, time(value), requestKey(value), evidenceFields(value)])).digest("hex").slice(0, 24)}`);
+}
+
 const PREFERRED = ["msg", "message", "err", "error", "errorCode", "code", "stack", "type", "name", "status", "method", "route", "routeTemplate", "path", "url", "upstream", "provider", "durationMs", "service", "component", "tenantId", "tenant", "traceId", "requestId", "spanId", "parentSpanId", "time", "__time__"];
 function compact(value: unknown, depth = 0): unknown {
   if (typeof value === "string") return value.length > 1000 ? value.slice(0, 1000) + "…[truncated]" : value;
@@ -74,20 +85,24 @@ export function packInvestigationEvidence(values: readonly unknown[], maxCharact
   const omitted = new Map<string, number>(); let size = 2; let duplicateLogs = 0; let compactedLogs = 0;
   for (const value of prioritizeEvidence(values)) {
     const entry = object(value); const fields = evidenceFields(value);
-    const evidenceId = String(entry.eventId ?? entry.evidenceId ?? `context:${createHash("sha256").update(JSON.stringify([entry.sourceId, time(value), requestKey(value), fields])).digest("hex").slice(0, 24)}`);
+    const evidenceId = evidenceIdOf(value);
     if (seen.has(evidenceId)) { duplicateLogs++; continue; }
     seen.add(evidenceId);
+    const { traceId, requestId } = evidenceCorrelation(value);
     const keys = [...new Set([...PREFERRED, ...Object.keys(fields)])].filter((k) => k !== "content" && fields[k] !== undefined);
     const log: Record<string, unknown> = {};
     for (const k of keys.slice(0, 40)) {
-      const candidate = { ...log, [k]: compact(fields[k]) };
+      let field = fields[k];
+      if (k === "traceId" || k === "trace_id") field = traceId;
+      if (k === "requestId" || k === "request_id") field = requestId;
+      const candidate = { ...log, [k]: compact(field) };
       if (JSON.stringify(candidate).length <= 5000) log[k] = candidate[k];
     }
     if (typeof fields.content === "string") {
       try { JSON.parse(fields.content); } catch { log.content = compact(fields.content); }
     }
     if (JSON.stringify(log) !== JSON.stringify(fields)) compactedLogs++;
-    const record = { evidenceId, sourceId: entry.sourceId, timestamp: time(value), requestKey: requestKey(value), traceId: entry.traceId ?? fields.traceId ?? fields.trace_id, requestId: entry.requestId ?? fields.requestId ?? fields.request_id, log };
+    const record = { evidenceId, sourceId: entry.sourceId, originProjectId: entry.originProjectId, timestamp: time(value), requestKey: requestKey(value), traceId, requestId, log };
     const length = JSON.stringify(record).length + 1;
     if (size + length > maxCharacters || records.length >= maxRecords) {
       const name = String(fields.msg ?? fields.message ?? "unknown").slice(0, 200);
@@ -116,8 +131,8 @@ export async function loadTaskEvidence(tx: Prisma.TransactionClient, taskId: str
       count(DISTINCT COALESCE("correlationKey",id::text))::int AS requests, count(*) OVER()::int AS "totalTypes"
     FROM "ErrorEvent" WHERE "taskId" = ${taskId}::uuid GROUP BY left(${message},512), ${status}
     ORDER BY count(*) DESC, message, status LIMIT 200`);
-  const events = await tx.$queryRaw<{ id: string; dataSourceConnectionId: string; sourceTimestamp: Date; correlationKey: string | null; traceId: string | null; requestId: string | null; logEvidenceJson: Prisma.JsonValue }[]>(Prisma.sql`
-    SELECT id, "dataSourceConnectionId", "sourceTimestamp", "correlationKey", "traceId", "requestId", "logEvidenceJson" FROM (
+  const events = await tx.$queryRaw<{ id: string; dataSourceConnectionId: string; originProjectId: string | null; sourceTimestamp: Date; correlationKey: string | null; traceId: string | null; requestId: string | null; logEvidenceJson: Prisma.JsonValue }[]>(Prisma.sql`
+    SELECT id, "dataSourceConnectionId", "originProjectId", "sourceTimestamp", "correlationKey", "traceId", "requestId", "logEvidenceJson" FROM (
       SELECT *, row_number() OVER (PARTITION BY fingerprint, ${message}, ${status} ORDER BY "sourceTimestamp", id) AS ordinal,
         row_number() OVER (PARTITION BY fingerprint, ${message}, ${status} ORDER BY "sourceTimestamp" DESC, id DESC) AS latest,
         CASE WHEN ${completion} THEN 1 ELSE 0 END AS completion
@@ -125,5 +140,5 @@ export async function loadTaskEvidence(tx: Prisma.TransactionClient, taskId: str
     ) ranked ORDER BY completion, CASE WHEN ordinal=1 OR latest=1 THEN 0 ELSE 1 END, ordinal, "sourceTimestamp", id LIMIT 200`);
   const total = totals[0]!;
   const summary: EvidenceSummary = { totalLogs: total.totalLogs, totalRequests: total.totalRequests, requestsWithDiagnosticLogs: total.diagnosticRequests, requestsWithoutDiagnosticLogs: total.totalRequests - total.diagnosticRequests, firstSeenAt: total.first?.toISOString() ?? null, lastSeenAt: total.last?.toISOString() ?? null, messageTypes: types.map(({ message, status, logs, requests }) => ({ message, status, logs, requests })), omittedMessageTypes: Math.max(0, (types[0]?.totalTypes ?? 0) - types.length) };
-  return { summary, logs: events.map((e) => ({ eventId: e.id, sourceId: e.dataSourceConnectionId, timestamp: e.sourceTimestamp.toISOString(), correlationKey: e.correlationKey, traceId: e.traceId, requestId: e.requestId, log: e.logEvidenceJson })) as unknown as Prisma.JsonValue[] };
+  return { summary, logs: events.map((e) => ({ eventId: e.id, sourceId: e.dataSourceConnectionId, originProjectId: e.originProjectId, timestamp: e.sourceTimestamp.toISOString(), correlationKey: e.correlationKey, traceId: e.traceId, requestId: e.requestId, log: e.logEvidenceJson })) as unknown as Prisma.JsonValue[] };
 }

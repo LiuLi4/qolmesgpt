@@ -31,4 +31,33 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
  assert.equal((await put(workspace.id,{nodes:'invalid'})).status,400);
  assert.equal((await put('00000000-0000-0000-0000-000000000000',config)).status,404);
  assert.equal((await runtime.prisma.groupWorkspace.findUniqueOrThrow({where:{id:workspace.id}})).automationEnabled,false);
+ const repo = await runtime.prisma.project.findFirstOrThrow({where:{externalProjectId:'p',connectionId:connection.id}});
+ const source = await runtime.prisma.dataSourceConnection.create({data:{
+   workspaceId:workspace.id, type:'ALIYUN_SLS', configJson:{project:'logs', logstore:'api'},
+   credentialsCiphertext:'fixture', credentialKeyVersion:'v1'
+ }});
+ async function projectDetection(workspaceId) {
+   const response = await fetch(base+'/api/state'+(workspaceId ? '?workspaceId='+workspaceId : ''));
+   assert.equal(response.status,200);
+   return (await response.json()).projects.find(item=>item.id===repo.id).detection;
+ }
+ assert.equal(await projectDetection(),'未配置');
+ await runtime.prisma.dataSourceConnection.update({where:{id:source.id},data:{boundProjectId:repo.id,streamKey:'logs/api'}});
+ assert.equal(await projectDetection(),'SLS 已接入');
+ const otherGroup=await db.prisma.gitLabGroup.create({data:{connectionId:connection.id,externalGroupId:'other',fullPath:'other'}});
+ const otherWorkspace=await db.prisma.groupWorkspace.create({data:{groupId:otherGroup.id,relativePath:'other',status:'READY'}});
+ await db.prisma.workspaceRepository.create({data:{workspaceId:otherWorkspace.id,projectId:repo.id,investigationBranch:'main'}});
+ assert.equal(await projectDetection(workspace.id),'SLS 已接入');
+ assert.equal(await projectDetection(otherWorkspace.id),'未配置');
+ await runtime.prisma.groupWorkspace.update({where:{id:workspace.id},data:{automationEnabled:true}});
+ await runtime.prisma.dataSourceConnection.update({where:{id:source.id},data:{status:'ENABLED'}});
+ const {PrismaSlsDetectionStore} = await import('@qolmesgpt/control-plane');
+ const consumer = new PrismaSlsDetectionStore(db.prisma,{getKey:()=>Buffer.alloc(32)});
+ assert.equal(await consumer.claim(source.id,'test','worker'),true);
+ assert.equal((await put(workspace.id,{expectedVersion:1,nodes:[]})).status,200);
+ assert.equal(await consumer.renew(source.id,'worker'),false);
+ assert.equal(await projectDetection(),'未配置');
+ assert.equal((await put(workspace.id,{...config,expectedVersion:2})).status,200);
+ assert.equal(await projectDetection(),'SLS 已接入');
+ assert.equal(await consumer.claim(source.id,'test','worker'),true);
 });

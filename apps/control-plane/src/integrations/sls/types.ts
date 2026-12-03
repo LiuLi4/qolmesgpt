@@ -17,7 +17,7 @@ export interface SlsLogRecord {
 export interface SlsClient {
   getProject(project: string): Promise<unknown>;
   getLogStore(project: string, logstore: string): Promise<unknown>;
-  getLogs(project: string, logstore: string, from: Date, to: Date, query: Record<string, string | number | boolean>): Promise<unknown>;
+  getLogs(project: string, logstore: string, from: Date, to: Date, query: Record<string, string | number | boolean>, timeoutMs?: number): Promise<unknown>;
 }
 
 export interface SlsClientFactory {

@@ -173,6 +173,7 @@ model Project {
   createdBy         User                   @relation("ProjectCreator", fields: [createdByUserId], references: [id])
   workspace         ProjectWorkspace?
   dataSources       DataSourceConnection[]
+  originEvents      ErrorEvent[]           @relation("ErrorOriginProject")
   tasks             InvestigationTask[]
   workspaceMemberships WorkspaceRepository[]
   investigationTargets TaskRepository[]
@@ -198,7 +199,26 @@ model ProjectWorkspace {
   repairRuns    RepairRun[]
 }
 
+model SlsProjectConnection {
+  id                    String         @id @default(uuid()) @db.Uuid
+  workspaceId           String         @db.Uuid
+  endpoint              String
+  project               String
+  credentialsCiphertext String
+  credentialKeyVersion  String
+  workspace             GroupWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  sources               DataSourceConnection[]
+
+  @@unique([workspaceId, project])
+}
+
 model DataSourceConnection {
+  boundAt               DateTime?                @db.Timestamptz(6)
+  boundProjectId        String?                  @db.Uuid
+  slsConnectionId       String?                  @db.Uuid
+  streamKey             String?
+  boundRepository       WorkspaceRepository?     @relation(fields: [workspaceId, boundProjectId], references: [workspaceId, projectId], onDelete: Restrict)
+  slsConnection         SlsProjectConnection?    @relation(fields: [slsConnectionId], references: [id], onDelete: Restrict)
   id                    String                   @id @default(uuid()) @db.Uuid
   projectId             String?                  @db.Uuid
   workspaceId           String?                  @db.Uuid
@@ -216,6 +236,7 @@ model DataSourceConnection {
   consumerState         SLSConsumerState?
   errorEvents           ErrorEvent[]
 
+  @@unique([workspaceId, streamKey])
   @@unique([projectId, type])
   @@index([workspaceId, status])
   @@index([projectId, status])
@@ -249,6 +270,8 @@ model SLSConsumerState {
 }
 
 model ErrorEvent {
+  originProjectId        String?              @db.Uuid
+  originProject          Project?             @relation("ErrorOriginProject", fields: [originProjectId], references: [id], onDelete: SetNull)
   id                     String               @id @default(uuid()) @db.Uuid
   dataSourceConnectionId String               @db.Uuid
   sourcePositionKey      String
@@ -366,6 +389,7 @@ model OutboxMessage {
 }
 
 model GroupWorkspace {
+  slsConnections SlsProjectConnection[]
   repositoryConfigVersion Int @default(0)
   repositoryConfigManaged Boolean @default(false)
   repositoryGroups WorkspaceRepositoryGroup[]
@@ -399,6 +423,7 @@ model WorkspaceRepositoryGroup {
 }
 
 model WorkspaceRepository {
+  boundSources DataSourceConnection[]
   investigationBranch String @default("main")
   repositoryGroupId String? @db.Uuid
   repositoryGroup WorkspaceRepositoryGroup? @relation(fields: [repositoryGroupId], references: [id], onDelete: SetNull)

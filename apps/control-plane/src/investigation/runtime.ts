@@ -29,14 +29,16 @@ export async function createInvestigationRuntime() {
   const { keys } = await loadCredentialKey();
   const sources = new PrismaSlsDetectionStore(prisma, keys);
   const root = process.env.QOLMESGPT_WORKSPACE_ROOT ?? fileURLToPath(new URL("../../../web/.qolmesgpt-workspaces/", import.meta.url));
-  const openSnapshot = (job: InvestigationJob) => async (repo: NonNullable<InvestigationJob["repositories"]>[number]) => {
-    const deadline = Date.now() + 20_000;
+  const openSnapshot = (job: InvestigationJob) => async (repo: NonNullable<InvestigationJob["repositories"]>[number], jobDeadline = Infinity) => {
+    const deadline = Math.min(jobDeadline, Date.now() + 20_000);
     if (!job.workspaceId || !repo.branch) throw new Error("REPOSITORY_CONFIGURATION_MISSING");
     const link = await prisma.workspaceRepository.findFirst({ where: { workspaceId: job.workspaceId, projectId: repo.id, active: true }, include: { project: { include: { connection: true } }, workspace: { include: { group: true } } } });
     if (!link || link.project.connectionId !== link.workspace.group.connectionId || link.project.connection.status !== "ACTIVE" || (link.project.connection.expiresAt && link.project.connection.expiresAt <= new Date())) throw new Error("REPOSITORY_ACCESS_UNAVAILABLE");
     const token = decryptSecret(parseEncryptedSecret(link.project.connection.accessTokenCiphertext), keys);
     const api = gitBeakerApiFactory.create(link.project.connection.instanceUrl, token, { queryTimeout: 10_000 });
-    const project = await readInvestigationProject(api, link.project.externalProjectId);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("REPOSITORY_BUDGET_EXCEEDED");
+    const project = await readInvestigationProject(api, link.project.externalProjectId, Math.min(10_000, remaining));
     if (project.pathWithNamespace !== repo.projectPath) throw new Error("REPOSITORY_IDENTITY_CHANGED");
     return snapshotRepository(root, { projectId: repo.id, projectPath: repo.projectPath, branch: repo.branch, remoteUrl: project.remoteUrl ?? `${project.webUrl}.git`, instanceUrl: link.project.connection.instanceUrl, token, deadline });
   };

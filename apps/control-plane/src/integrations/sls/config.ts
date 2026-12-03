@@ -18,20 +18,26 @@ export interface SafeSlsConfig {
   readonly credentialsConfigured: true;
 }
 
+export function slsProjectSettings(endpointValue: unknown, project: unknown): { endpoint: string; project: string } {
+  // The SDK prefixes the endpoint with the project before sending signed requests.
+  if (typeof endpointValue !== "string" || !/^https:\/\/[a-z0-9-]+\.log\.aliyuncs\.com\/?$/.test(endpointValue))
+    throw new Error("Invalid regional HTTPS SLS endpoint");
+  if (typeof project !== "string" || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(project))
+    throw new Error("Invalid SLS project name");
+  return { endpoint: endpointValue.replace(/\/$/, ""), project };
+}
+
+export function validLogstore(name: unknown): name is string {
+  return typeof name === "string" && /^[a-z0-9_][a-z0-9_-]{0,62}$/.test(name);
+}
+
 export function normalizeSlsConfig(input: SlsConfigInput): SlsConfig {
-  let endpoint: URL;
-  try {
-    endpoint = new URL(input.endpoint);
-  } catch {
-    throw new Error("SLS endpoint must be an absolute HTTPS URL");
-  }
-  if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error("SLS endpoint must be an absolute HTTPS URL without credentials or query parameters");
-  if (!input.project.trim() || !input.logstore.trim()) throw new Error("SLS project and logstore are required");
+  const settings = slsProjectSettings(input.endpoint, input.project);
+  if (!validLogstore(input.logstore)) throw new Error("Invalid SLS logstore");
   if (!input.accessKeyId.trim() || !input.accessKeySecret.trim()) throw new Error("SLS access key ID and secret are required");
   return {
-    endpoint: endpoint.toString().replace(/\/$/, ""),
-    project: input.project.trim(),
-    logstore: input.logstore.trim(),
+    ...settings,
+    logstore: input.logstore,
     ...(input.consumerGroup?.trim() ? { consumerGroup: input.consumerGroup.trim() } : {}),
     accessKeyId: input.accessKeyId,
     accessKeySecret: input.accessKeySecret,

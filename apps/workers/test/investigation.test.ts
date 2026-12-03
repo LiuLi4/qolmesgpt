@@ -143,3 +143,25 @@ test("legacy project investigations preserve model attribution without fabricate
   assert.deepEqual(result.affectedProjectIds, [job.projectId]);
   assert.equal(result.evidence?.repositoryVersions, undefined);
 });
+
+test("root attribution requires a high-confidence diagnostic and a matching location in that repository at its SHA", async () => {
+  const version = { projectId: "downstream", projectPath: "g/downstream", branch: "stable", commitSha: "a".repeat(40), readAt: new Date().toISOString(), status: "READ" as const, diagnosticMatches: [{ evidenceId: "failure", locations: ["client.ts:23"] }] };
+  const input = { ...job, originProjectId: "reporter", triggerSourceId: "front", relatedLogs: [{ eventId: "failure", originProjectId: "downstream", traceId: "trace", log: { msg: "PaymentRefused" } }], repositoryVersions: [version] };
+  for (const location of ["client.ts:23", "invented.ts:1"]) {
+    const model = { summary: "s", rootCause: "r", codeContext: [], proposedFix: "p", confidence: "high", affectedProjectIds: ["downstream", "reporter"], rootCauseProjectId: "downstream", rootCauseEvidenceId: "failure", rootCauseLocation: location };
+    const client = new HttpHolmesClient("https://holmes.example.test", undefined, async () => new Response(JSON.stringify({ analysis: model })));
+    const result = await client.investigate(input);
+    assert.deepEqual(result.rootRepository, location === "client.ts:23" ? { projectId: "downstream", evidenceId: "failure", location } : null);
+    assert.deepEqual(result.affectedProjectIds, ["downstream"]);
+  }
+});
+
+test("source collection truncation propagates to stored and model-facing coverage even when all repository snapshots were read", async () => {
+  const version = { projectId: "reporter", projectPath: "g/front", branch: "main", commitSha: "a".repeat(40), readAt: new Date().toISOString(), status: "READ" as const };
+  const client = new HttpHolmesClient("https://holmes.example.test", undefined, async (_url, init) => {
+    assert.match(JSON.parse(String(init?.body)).ask, /"codeEvidenceIncomplete":true/);
+    return new Response(JSON.stringify({ analysis: { summary: "s", rootCause: "r", codeContext: [], proposedFix: "p", confidence: "low", affectedProjectIds: [] } }));
+  });
+  const result = await client.investigate({ ...job, originProjectId: "reporter", evidenceIncomplete: true, repositoryVersions: [version] });
+  assert.equal(result.evidence?.codeEvidenceIncomplete, true);
+});

@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { isolatedDatabase } from "./database-fixture.ts";
+import { PrismaSlsDetectionStore } from "../dist/detection/prisma.js";
+import { PrismaInvestigationStore } from "../dist/investigation/prisma.js";
+import { packInvestigationEvidence, requestKey } from "../dist/investigation/evidence.js";
+import { prepareInvestigation } from "../dist/investigation/context.js";
+import type { InvestigationJob } from "../dist/investigation/prisma.js";
+import type { AliyunSlsAdapter } from "../dist/integrations/sls/adapter.js";
+import { referencedProjects, repositoryAliases } from "../dist/investigation/repository-leads.js";
+
+test("binding preserves the historical anchor, separates symptoms by reporting repo and retains cross-service trace evidence", { skip: !process.env.DATABASE_URL }, async () => {
+  const db = await isolatedDatabase(process.env.DATABASE_URL!);
+  const p = db.prisma;
+  try {
+    const user = await p.user.create({ data: { authSubject: randomUUID() } });
+    const conn = await p.gitLabConnection.create({ data: { userId: user.id, instanceUrl: "https://example.test", authType: "PAT", accessTokenCiphertext: "fixture", credentialKeyVersion: "v1" } });
+    const group = await p.gitLabGroup.create({ data: { connectionId: conn.id, externalGroupId: "1", fullPath: "group" } });
+    const workspace = await p.groupWorkspace.create({ data: { groupId: group.id, relativePath: "group", status: "READY" } });
+    const scope = { workspaceId: workspace.id, projectId: null };
+    const sourceData = { ...scope, type: "ALIYUN_SLS" as const, status: "ENABLED" as const, configJson: {}, credentialsCiphertext: "fixture", credentialKeyVersion: "v1" };
+    const createRepo = async (name: string) => {
+      const project = await p.project.create({ data: { connectionId: conn.id, groupId: group.id, externalProjectId: name, pathWithNamespace: "group/" + name, defaultBranch: "dev", createdByUserId: user.id } });
+      await p.workspaceRepository.create({ data: { workspaceId: workspace.id, projectId: project.id, investigationBranch: "stable" } });
+      return project;
+    };
+    const front = await createRepo("frontend");
+    const back = await createRepo("backend");
+    const a = await p.dataSourceConnection.create({ data: sourceData });
+    const b = await p.dataSourceConnection.create({ data: { ...sourceData, boundProjectId: back.id, boundAt: new Date(0), streamKey: "backend" } });
+    const store = new PrismaSlsDetectionStore(p, { getKey: () => Buffer.alloc(32) });
+    const write = (source: string, traceId: string, pos: string, msg = "request failed", seconds = 1794818108) => store.persist({ id: source, ...scope }, [{ sourcePositionKey: pos, record: { __time__: seconds, level: 50, traceId, msg } }]);
+    assert.equal(await write(a.id, "historical", "old"), 1);
+    await p.dataSourceConnection.update({ where: { id: a.id }, data: { boundProjectId: front.id, boundAt: new Date(1794818107123), streamKey: "frontend" } });
+    assert.equal(await write(a.id, "historical", "old"), 0);
+    assert.equal(await write(a.id, "historical", "late-replay", "request failed", 1794818106), 0);
+    assert.equal(await write(a.id, "historical", "ambiguous-boundary", "request failed", 1794818107), 0);
+    assert.equal(await write(a.id, "cross", "first"), 1);
+    assert.equal(await write(b.id, "other", "second"), 1);
+    assert.equal(await write(b.id, "cross", "propagation", "backend failure"), 0);
+    assert.equal(await store.reconcilePending(), 0);
+    const tasks = await p.investigationTask.findMany({ include: { errorEvent: true, events: true } });
+    assert.equal(tasks.length, 3);
+    const old = tasks.find((task) => task.errorEvent.sourcePositionKey === "old")!;
+    assert.equal(old.events.length, 3);
+    assert.ok(old.events.every((event) => event.originProjectId === null));
+    const reporting = tasks.find((t) => t.errorEvent.originProjectId === front.id)!;
+    assert.equal(reporting.errorEvent.dataSourceConnectionId, a.id);
+    assert.deepEqual(new Set(reporting.events.map((e) => e.originProjectId)), new Set([front.id, back.id]));
+    assert.equal(tasks.find((t) => t.errorEvent.sourcePositionKey === "old")?.errorEvent.originProjectId, null);
+    await p.outboxMessage.updateMany({ data: { availableAt: new Date(Date.now() + 100_000) } });
+    await p.outboxMessage.updateMany({ where: { aggregateId: reporting.id }, data: { availableAt: new Date(0) } });
+    const claimed = await new PrismaInvestigationStore(p).claim("test");
+    assert.equal(claimed?.originProjectId, front.id);
+    assert.equal(claimed?.triggerSourceId, a.id);
+    const sameLocal = (sourceId: string, msg: string) => store.persist({ id: sourceId, ...scope }, [{ sourcePositionKey: "local-" + msg, record: { level: 50, __time__: 1794818108, service: "api", requestId: "common", msg } }]);
+    assert.equal(await sameLocal(a.id, "local front exception"), 1);
+    assert.equal(await sameLocal(b.id, "local back exception"), 1);
+    const sameRepo = await p.dataSourceConnection.create({ data: { ...sourceData, boundProjectId: front.id, boundAt: new Date(1794818108000), streamKey: "front-secondary" } });
+    assert.equal(await sameLocal(sameRepo.id, "local related exception"), 0);
+    for (const [id, service] of [[a.id, "web"], [b.id, "api"]]) {
+      const created = await store.persist({ id, ...scope }, [{ sourcePositionKey: "dash-trace", record: { level: 50, __time__: 1794818108, traceId: "-", service, requestId: service + "-local", msg: service + " sentinel test" } }]);
+      assert.equal(created, 1);
+    }
+    assert.ok(claimed?.relatedLogs.some((entry) => entry && typeof entry === "object" && "originProjectId" in entry && entry.originProjectId === back.id));
+  } finally { await db.close(); }
+});
+
+const repo = (id: string) => ({ id, projectPath: "g/" + id, branch: "selected", workspacePath: null });
+const base: InvestigationJob = { taskId: "task", outboxId: "out", projectId: null, workspaceId: "ws", errorEventId: "anchor", triggerSourceId: "entry-source", originProjectId: "entry", relatedLogs: [
+  { eventId: "anchor", originProjectId: "entry", sourceId: "entry-source", traceId: "shared", timestamp: "2026-12-02T00:00:00Z", log: { msg: "request failed" } },
+], errorEvidence: { msg: "request failed" }, evidenceVersion: 1, projectPath: "g", workspacePath: null, attempts: 1, repositories: [repo("unrelated"), repo("processor"), repo("entry"), repo("shipping")] };
+const empty = { listEnabled: async () => [] } as unknown as PrismaSlsDetectionStore;
+
+test("selected reporting branch is searched first, then static dependency and matching trace lead into saved repositories", async () => {
+  const order: string[] = [];
+  const sources = { listEnabled: async () => [{ id: "src", workspaceId: "ws", boundProjectId: "shipping", boundAt: new Date(0), accessKeySecret: "secret", accessKeyId: "key" }, { id: "other-workspace", workspaceId: "other" }] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async (source: { id: string }) => { assert.equal(source.id, "src"); order.push("logs"); return { status: "passed", records: [{ traceId: "shared", __time__: 1796169600, level: 50, msg: "DELIVERY_FAILED" }, { traceId: "different", upstream: "unrelated" }] }; } } as unknown as AliyunSlsAdapter;
+  const answer = await prepareInvestigation(base, sources, "/missing", adapter, async (repo) => {
+    order.push(repo.id);
+    assert.equal(repo.branch, "selected");
+    return { version: { projectId: repo.id, projectPath: repo.projectPath, branch: repo.branch!, commitSha: "1".repeat(40), readAt: new Date().toISOString(), status: "READ" }, close: async () => {}, search: async (terms) => terms.length ? ["handler.ts:12"] : [],
+      references: async (aliases) => repo.id === "entry" && aliases.get("processor") === "processor" ? [{ projectId: "processor", location: "docs/dependencies.md:23" }] : [] };
+  });
+  assert.deepEqual(order, ["entry", "logs", "processor", "shipping"]);
+  assert.match(answer.repositoryVersions![1]!.reason!, /docs\/dependencies.md:23/);
+  assert.match(answer.repositoryVersions![2]!.reason!, /trace:shared.*src/);
+  assert.ok(answer.repositoryVersions![2]!.diagnosticMatches?.length);
+  assert.doesNotMatch(JSON.stringify(answer.relatedLogs), /different|other-workspace/);
+});
+
+test("no supporting evidence reads only the reporting repo; inactive origin never falls back to unrelated code", async () => {
+  for (const id of ["entry", "removed"]) {
+    const visited: string[] = [];
+    const answer = await prepareInvestigation({ ...base, originProjectId: id }, empty, "/missing", undefined, async (repo) => { visited.push(repo.id); throw new Error("private remote url"); });
+    assert.deepEqual(visited, id === "entry" ? ["entry"] : []);
+    assert.match(JSON.stringify(answer.relatedLogs), /未发现指向其他已保存仓库/);
+    assert.doesNotMatch(JSON.stringify(answer), /private remote url/);
+  }
+});
+
+test("repository references reject colliding short names and substring matches", () => {
+  const aliases = repositoryAliases([{ id: "a", projectPath: "one/payments" }, { id: "b", projectPath: "two/payments" }, repo("shipping")]);
+  assert.deepEqual([...referencedProjects("payments shipping-test another-shipping", aliases)], []);
+  assert.deepEqual([...referencedProjects("https://git.test/one/payments.git and http://shipping/charge", aliases)], ["a", "shipping"]);
+});
+
+test("a diagnostic discovered in the reporting logstore is checked against the original snapshot without a second fetch", async () => {
+  let opened = 0;
+  let closed = false;
+  const sources = { listEnabled: async () => [{ id: "entry-source", workspaceId: "ws", boundProjectId: "entry", boundAt: new Date(0), accessKeyId: "id", accessKeySecret: "key" }] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async () => ({ status: "passed", records: [{ traceId: "shared", __time__: 1796169600, level: 50, msg: "Rejected settlement" }] }) } as unknown as AliyunSlsAdapter;
+  const prepared = await prepareInvestigation(base, sources, "/missing", adapter, async (repo) => {
+    opened++;
+    return { version: { projectId: repo.id, projectPath: repo.projectPath, branch: "selected", commitSha: "1".repeat(40), readAt: new Date().toISOString(), status: "READ" }, close: async () => { closed = true; }, search: async (terms) => {
+      assert.equal(closed, false);
+      return terms.includes("Rejected settlement") ? ["src/charge.ts:11"] : [];
+    } };
+  });
+  assert.equal(opened, 1);
+  assert.equal(closed, true);
+  assert.deepEqual(prepared.repositoryVersions?.[0]?.diagnosticMatches?.[0]?.locations, ["src/charge.ts:11"]);
+});
+
+const at = 1796169600;
+function enabledSource(id: string, project: string, boundAt = new Date(0)) {
+  return { id, workspaceId: "ws", projectId: null, boundProjectId: project, boundAt, accessKeyId: "key", accessKeySecret: "secret" };
+}
+function fixedSnapshot(project: { id: string; projectPath: string }) {
+  return { version: { projectId: project.id, projectPath: project.projectPath, branch: "selected", commitSha: "1".repeat(40), readAt: new Date().toISOString(), status: "READ" as const },
+    search: async () => [] as string[], close: async () => {} };
+}
+
+test("same local request ID and service name cannot cross reporting repos, but same-repo streams and distributed traces correlate", async () => {
+  const candidates = [enabledSource("entry-2", "entry"), enabledSource("shipping-source", "shipping")];
+  const sources = { listEnabled: async () => candidates } as unknown as PrismaSlsDetectionStore;
+  for (const distributed of [false, true]) {
+    const correlation = distributed ? { traceId: "shared" } : { requestId: "common" };
+    const example = { eventId: "anchor", originProjectId: "entry", sourceId: "entry-source", ...correlation, timestamp: new Date(at * 1000).toISOString(), log: { service: "api", level: 50, msg: "Pool exhausted" } };
+    const adapter = { search: async () => ({ status: "passed", records: [{ ...correlation, __time__: at, level: 50, service: "api", msg: "Pool exhausted" }] }) } as unknown as AliyunSlsAdapter;
+    const ans = await prepareInvestigation({ ...base, relatedLogs: [example] }, sources, "/missing", adapter, async (r) => fixedSnapshot(r));
+    const context = ans.relatedLogs.filter((r) => r && typeof r === "object" && "sourceId" in r).map((r) => r.sourceId);
+    assert.ok(context.includes("entry-2"));
+    assert.equal(context.includes("shipping-source"), distributed);
+    assert.equal(ans.repositoryVersions?.some((r) => r.projectId === "shipping"), distributed);
+  }
+});
+
+test("raw SLS replay attributes only records with timestamps at or after effective binding", async () => {
+  const sources = { listEnabled: async () => [enabledSource("shipping-source", "shipping", new Date(at * 1000 + 150))] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async () => ({ status: "passed", records: [at - 1, at, at + 1, null].map((time) => ({ __time__: time, traceId: "shared", msg: "failure " + time })) }) } as unknown as AliyunSlsAdapter;
+  const ans = await prepareInvestigation(base, sources, "/missing", adapter, async (r) => fixedSnapshot(r));
+  assert.deepEqual(ans.relatedLogs.filter((r) => r?.sourceId === "shipping-source").map((r) => r.originProjectId), [null, null, "shipping", null]);
+});
+
+test("explicit and dynamically discovered upstream repositories get SLS slots ahead of unrelated sources", async () => {
+  const extras = Array.from({ length: 18 }, (_, n) => enabledSource("other-" + n, "other-" + n));
+  const all = [enabledSource("entry-source", "entry"), ...extras, ...["processor", "shipping", "billing"].map((id) => enabledSource(id, id))];
+  const preferences: string[][] = [];
+  const sources = { listEnabled: async (_id, scope, preferred: string[]) => {
+    preferences.push([...preferred]);
+    return all.filter((s) => !scope.excludeSourceIds.includes(s.id)).sort((a,b) => Number(preferred.includes(b.boundProjectId)) - Number(preferred.includes(a.boundProjectId))).slice(0,11);
+  } } as unknown as PrismaSlsDetectionStore;
+  const queried: string[] = [];
+  const adapter = { search: async (s) => { queried.push(s.id); return { status: "passed", records: s.id === "processor" ? [{ traceId: "shared", __time__: at, peer: {service: "shipping"} }] : [] }; } } as unknown as AliyunSlsAdapter;
+  const ans = await prepareInvestigation({ ...base, errorEvidence: { upstream: "processor", msg: "request failed" }, repositories: [...base.repositories!,repo("billing")] }, sources, "/missing", adapter, async (r) => ({ ...fixedSnapshot(r),
+    references: async () => r.id === "shipping" ? [{ projectId: "billing", location: "config/routes.yml:7" }] : [] }));
+  assert.ok(preferences[0]?.includes("processor"));
+  assert.ok(queried.indexOf("processor") < 2 && queried.indexOf("shipping") < 3);
+  assert.ok(queried.includes("billing"));
+  assert.equal(queried.length, 10);
+  assert.equal(new Set(queried).size, 10);
+  assert.ok(ans.evidenceIncomplete);
+  assert.deepEqual(ans.repositoryVersions?.map((r) => r.projectId), ["entry", "processor", "shipping", "billing"]);
+});
+
+test("all known leads omitted by count or time budgets retain FAILED provenance without extra fetches", async () => {
+  const projects = Array.from({ length: 35 }, (_, n) => repo("service-" + n));
+  for (const timeout of [false, true]) {
+    let now = Date.now();
+    const realNow = Date.now;
+    const visited: string[] = [];
+    try {
+      Date.now = () => now;
+      const outcome = await prepareInvestigation({ ...base, repositories: [repo("entry"), ...projects] }, empty, "/missing", undefined, async (r) => {
+        visited.push(r.id);
+        return { ...fixedSnapshot(r), references: async () => {
+          if (r.id !== "entry") return [];
+          if (timeout) now += 80_000;
+          return projects.map((p) => ({ projectId: p.id, location: "README.md:1" }));
+        } };
+      });
+      assert.equal(visited.length, timeout ? 1 : 30);
+      assert.equal(outcome.repositoryVersions?.length, 36);
+      const omitted = outcome.repositoryVersions!.filter((r) => r.status === "FAILED");
+      assert.ok(omitted.every((r) => r.errorCode === "REPOSITORY_BUDGET_EXCEEDED" && r.commitSha === null && r.reason?.includes("README.md")));
+      assert.equal(omitted.length, timeout ? 35 : 6);
+      assert.equal(outcome.evidenceIncomplete, true);
+    } finally { Date.now = realNow; }
+  }
+});
+
+test("partial or failed reference scans preserve direct diagnostic checks on the original SHA", async () => {
+  for (const overflow of [false, true]) {
+    const logs = [{ ...base.relatedLogs[0], log: { level: 50, msg: "Settlement rejected" } }];
+    const ans = await prepareInvestigation({ ...base, relatedLogs: logs }, empty, "/missing", undefined, async (r) => ({
+      ...fixedSnapshot(r), search: async (terms) => terms.includes("Settlement rejected") ? ["src/settle.ts:14"] : [],
+      references: async (_aliases, partial) => { if (!overflow) throw new Error("private source text"); partial?.(); return []; },
+    }));
+    const version = ans.repositoryVersions![0]!;
+    assert.equal(version.status, "READ");
+    assert.ok(version.errorCode);
+    assert.deepEqual(version.diagnosticMatches, [{ evidenceId: "anchor", locations: ["src/settle.ts:14"] }]);
+    assert.doesNotMatch(JSON.stringify(ans), /private source text/);
+  }
+});
+
+test("invalid trace IDs use the reporting service's validated local request ID across anchor, stored events, replay and packed evidence", async () => {
+  const zero = "0".repeat(32);
+  const entry = { traceId: zero, requestId: "unique-A", service: "web", msg: "caller failure" };
+  const stored = { ...base.relatedLogs[0], traceId: null, requestId: "unique-A", correlationKey: "request:web:unique-A", log: entry };
+  const unrelated = { ...stored, originProjectId: "shipping", sourceId: "foreign", eventId: "foreign-event", requestId: "other-B", log: { ...entry, requestId: "other-B", upstream: "processor" } };
+  const queries: string[] = [];
+  const sources = { listEnabled: async () => [enabledSource("entry-source", "entry"), enabledSource("foreign", "shipping")] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async (src, query) => {
+    queries.push(src.id + query);
+    return { status: "passed", records: [entry, { ...entry, requestId: "other-B", upstream: "processor" }, { ...entry, service: "unrelated-cron", upstream: "processor" }].map((record) => ({ ...record, __time__: at })) };
+  } } as unknown as AliyunSlsAdapter;
+  const result = await prepareInvestigation({ ...base, errorEvidence: entry, relatedLogs: [stored, unrelated] }, sources, "/missing", adapter, async (r) => fixedSnapshot(r));
+  assert.deepEqual(queries, ['entry-source"unique-A"']);
+  assert.deepEqual(result.repositoryVersions?.map((v) => v.projectId), ["entry"]);
+  const packed = packInvestigationEvidence(result.relatedLogs);
+  assert.ok(packed.records.every((r) => r.requestKey === "request:web:unique-A" && r.traceId === null));
+  assert.doesNotMatch(JSON.stringify(packed.records), new RegExp(zero + "|other-B|foreign-event"));
+  for (const traceId of ["-", "...", "null", "undefined", "N/A", "00000000-0000-0000-0000-000000000000"]) {
+    assert.equal(requestKey({ log: { ...entry, traceId } }), "request:web:unique-A");
+  }
+  assert.equal(requestKey({ log: entry }), "request:web:unique-A");
+  assert.equal(requestKey({ eventId: "raw", log: { trace_id: zero, request_id: "000" } }), "raw");
+});
+
+test("a diagnostic in a ninth reporting repository stream gets checked on the original SHA ahead of unrelated logstores", async () => {
+  const order: string[] = [];
+  const sources = { listEnabled: async () => [enabledSource("entry-source", "entry"), ...Array.from({ length: 7 }, (_, i) => enabledSource("noise-" + i, "unrelated")), enabledSource("ninth", "entry")] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async (s) => {
+    order.push(s.id);
+    return { status: "passed", records: s.id === "ninth" ? [{ __time__: at, traceId: "shared", level: 50, msg: "Settlement shortfall" }] : [] };
+  } } as unknown as AliyunSlsAdapter;
+  const ans = await prepareInvestigation(base, sources, "/missing", adapter, async (r) => ({ ...fixedSnapshot(r), search: async (terms) => terms.includes("Settlement shortfall") ? ["settle.ts:2"] : [] }));
+  assert.deepEqual(order.slice(0, 2), ["entry-source", "ninth"]);
+  assert.equal(order.length, 9);
+  assert.deepEqual(ans.repositoryVersions?.[0]?.diagnosticMatches?.[0]?.locations, ["settle.ts:2"]);
+  assert.equal(ans.evidenceIncomplete, false);
+});
+
+test("diagnostics arriving after the immutable snapshot closes mark both the result and repository coverage as partial", async () => {
+  let closed = false;
+  const sources = { listEnabled: async () => closed ? [enabledSource("late", "entry")] : [enabledSource("entry-source", "entry")] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async (s) => ({ status: "passed", records: s.id === "late" ? [{ __time__: at, traceId: "shared", level: 50, msg: "Delayed exception" }] : [] }) } as unknown as AliyunSlsAdapter;
+  const ans = await prepareInvestigation(base, sources, "/missing", adapter, async (r) => ({ ...fixedSnapshot(r), close: async () => { closed = true; } }));
+  assert.equal(ans.evidenceIncomplete, true);
+  assert.equal(ans.repositoryVersions?.[0]?.errorCode, "REPOSITORY_LATE_DIAGNOSTIC");
+  assert.match(JSON.stringify(ans.relatedLogs), /未核对其代码位置/);
+});

@@ -1,6 +1,7 @@
 import {
   ApprovalRoutes,
   DataSourceRoutes,
+  RepositoryLogSources,
   FetchGitLabOAuthClient,
   GitLabService,
   GroupWorkspaceService,
@@ -21,6 +22,7 @@ export interface WebRuntime {
   readonly prisma: InstanceType<typeof PrismaClient>;
   readonly userId: string;
   readonly sls: DataSourceRoutes;
+  readonly repositorySources: RepositoryLogSources;
   readonly detection: PrismaSlsDetectionStore;
   readonly gitlab: GitLabService;
   readonly workspaces: GroupWorkspaceService;
@@ -67,7 +69,7 @@ async function createRuntime(): Promise<WebRuntime> {
     new PrismaSlsVerificationStore(prisma, cipher),
   );
   const approvals = new ApprovalRoutes(new PrismaApprovalStore(prisma), gitlab);
-  return { prisma, userId: user.id, sls, detection: new PrismaSlsDetectionStore(prisma, keys), gitlab, workspaces, approvals, close: () => prisma.$disconnect() };
+  return { prisma, userId: user.id, sls, repositorySources: new RepositoryLogSources(prisma, cipher, keyVersion), detection: new PrismaSlsDetectionStore(prisma, keys), gitlab, workspaces, approvals, close: () => prisma.$disconnect() };
 }
 
 export async function getWebRuntime(): Promise<WebRuntime> {

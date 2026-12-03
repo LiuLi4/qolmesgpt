@@ -1,4 +1,5 @@
-import type { PrismaClient } from "../../generated/prisma/client.js";
+import { lockWorkspace, SlsRequestError } from "./scope.js";
+import type { Prisma, PrismaClient } from "../../generated/prisma/client.js";
 import type { SecretCipher } from "../gitlab/types.js";
 import type { SlsConfig } from "./types.js";
 import { serializeEncryptedSecret } from "../gitlab/types.js";
@@ -7,24 +8,32 @@ import type { DataSourceConnectionTestResult, DataSourceReadTestResult } from "@
 export class PrismaSlsDataSourceWriter {
   constructor(private readonly prisma: PrismaClient, private readonly cipher: SecretCipher, private readonly keyVersion: string) {}
 
-  async create(projectId: string, config: SlsConfig): Promise<{ id: string; status: "CONFIGURED" }> {
-    return this.store({ projectId }, config);
+  async create(projectId: string, config: SlsConfig, userId: string): Promise<{ id: string; status: "CONFIGURED" }> {
+    const owner = await this.prisma.project.findFirst({ where: { id: projectId, createdByUserId: userId, connection: { userId, status: "ACTIVE" } }, select: { id: true } });
+    if (!owner) throw new SlsRequestError(404, "Project not found");
+    return this.store(this.prisma, { projectId }, config);
   }
 
   async createForWorkspace(workspaceId: string, userId: string, config: SlsConfig, sourceId?: string): Promise<{ id: string; status: "CONFIGURED" }> {
-    const workspace = await this.prisma.groupWorkspace.findFirst({ where: { id: workspaceId, group: { connection: { userId, status: "ACTIVE" } } } });
-    if (!workspace) throw new Error("Group Workspace is unavailable");
-    if (workspace.status !== "READY") throw new Error("Group Workspace repository synchronization must complete before configuring SLS");
-    return this.store({ workspaceId }, config, sourceId);
+    return this.prisma.$transaction(async tx => {
+      await lockWorkspace(tx, userId, workspaceId);
+      if (sourceId) {
+        const existing = await tx.dataSourceConnection.findFirst({ where: { id: sourceId, workspaceId, type: "ALIYUN_SLS" }, select: { boundProjectId: true, id: true } });
+        if (!existing) throw new SlsRequestError(404, "Data source not found in this workspace");
+        if (existing.boundProjectId) throw new SlsRequestError(409, "请使用仓库数据源配置管理已绑定的 Logstore");
+      }
+      const duplicate = await tx.dataSourceConnection.findFirst({ where: {
+        workspaceId, type: "ALIYUN_SLS", ...(sourceId ? { id: { not: sourceId } } : {}),
+        AND: [{ configJson: { path: ["project"], equals: config.project } }, { configJson: { path: ["logstore"], equals: config.logstore } }],
+      }, select: { id: true } });
+      if (duplicate) throw new SlsRequestError(409, "此日志流已存在，请使用已有数据源");
+      return this.store(tx, { workspaceId }, config, sourceId);
+    });
   }
 
-  private async store(scope: { projectId: string; workspaceId?: never } | { workspaceId: string; projectId?: never }, config: SlsConfig, sourceId?: string): Promise<{ id: string; status: "CONFIGURED" }> {
-    if (sourceId && scope.workspaceId) {
-      const existing = await this.prisma.dataSourceConnection.findFirst({ where: { id: sourceId, workspaceId: scope.workspaceId, type: "ALIYUN_SLS" }, select: { id: true } });
-      if (!existing) throw new Error("Data source not found in this workspace");
-    }
+  private async store(db: Prisma.TransactionClient, scope: { projectId: string; workspaceId?: never } | { workspaceId: string; projectId?: never }, config: SlsConfig, sourceId?: string): Promise<{ id: string; status: "CONFIGURED" }> {
     const id = scope.workspaceId ? sourceId ?? crypto.randomUUID() : undefined;
-    const stored = await this.prisma.dataSourceConnection.upsert({
+    const stored = await db.dataSourceConnection.upsert({
       where: scope.workspaceId ? { id } : { projectId_type: { projectId: scope.projectId!, type: "ALIYUN_SLS" } },
       create: {
         ...scope,

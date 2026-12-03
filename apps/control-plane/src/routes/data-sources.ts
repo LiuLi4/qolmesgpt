@@ -12,7 +12,7 @@ export interface DataSourceRouteContext {
 
 export interface SlsDataSourceWriter {
   createForWorkspace?(workspaceId: string, userId: string, config: ReturnType<typeof normalizeSlsConfig>, sourceId?: string): Promise<{ id: string; status: "CONFIGURED" }>;
-  create(projectId: string, config: ReturnType<typeof normalizeSlsConfig>): Promise<{ id: string; status: "CONFIGURED" }>;
+  create(projectId: string, config: ReturnType<typeof normalizeSlsConfig>, userId: string): Promise<{ id: string; status: "CONFIGURED" }>;
 }
 
 export interface SlsVerificationStore {
@@ -31,7 +31,7 @@ export class DataSourceRoutes {
     if (Boolean(context.projectId) === Boolean(context.workspaceId)) throw new Error("Exactly one workspace or legacy project scope is required");
     const connection = context.workspaceId
       ? await this.writer.createForWorkspace!(context.workspaceId, context.userId, config, context.sourceId)
-      : await this.writer.create(context.projectId!, config);
+      : await this.writer.create(context.projectId!, config, context.userId);
     return { ...connection, type: "aliyun-sls" as const, config: safeSlsConfig(config) };
   }
 

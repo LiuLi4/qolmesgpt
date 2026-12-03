@@ -1,4 +1,5 @@
-import { WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
+import { handleRepositoryLogSources, connectionCredentials } from "./repository-log-sources.js";
+import { SlsRequestError, WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
 import { WorkspaceAutomationService } from "@qolmesgpt/control-plane";
 import { PrismaInvestigationStore } from "@qolmesgpt/control-plane";
 import { backfillSls, AliyunSlsConsumerProtocol } from "@qolmesgpt/workers";
@@ -38,6 +39,7 @@ function errorMessage(error: unknown): string {
 }
 
 function statusForError(error: unknown): number {
+  if (error instanceof SlsRequestError) return error.status;
   const message = errorMessage(error);
   if (/required for the real control-plane|DATABASE_URL|credential key/i.test(message)) return 503;
   if (/not found|does not exist|unavailable/i.test(message)) return 404;
@@ -109,6 +111,7 @@ async function statePayload(workspaceId?: string) {
     id: source.id,
     workspaceId: workspace.id,
     projectId: null,
+    boundProjectId: source.boundProjectId,
     name: "Aliyun SLS",
     project: String((source.configJson as Record<string, unknown>).project ?? ""),
     logstore: String((source.configJson as Record<string, unknown>).logstore ?? ""),
@@ -121,6 +124,12 @@ async function statePayload(workspaceId?: string) {
     lagging: (source.consumerState?.checkpointSummary as Record<string, unknown> | null)?.lagging ?? null,
   })))];
   const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const monitoredProjects = new Set(groupWorkspaces.flatMap(workspace => {
+    if (workspaceId && workspace.id !== workspaceId) return [];
+    const activeProjects = new Set(workspace.repositories.map(repo => repo.projectId));
+    return workspace.dataSources.flatMap(source =>
+      source.boundProjectId && activeProjects.has(source.boundProjectId) ? [source.boundProjectId] : []);
+  }));
   const errorCount = await runtime.prisma.errorEvent.count({ where: { sourceTimestamp: { gte: cutoff }, dataSourceConnection: { ...(workspaceId ? { workspaceId } : {}), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] } } });
   return {
     projects: projects.map((project) => ({
@@ -128,7 +137,7 @@ async function statePayload(workspaceId?: string) {
       name: project.pathWithNamespace.split("/").at(-1) ?? project.pathWithNamespace,
       repository: project.pathWithNamespace,
       workspace: project.workspace?.relativePath ?? "未建立",
-      detection: project.dataSources.length || groupWorkspaces.some((workspace) => workspace.repositories.some((entry) => entry.project.id === project.id) && workspace.dataSources.length) ? "SLS 已接入" : "未配置",
+      detection: (!workspaceId && project.dataSources.length) || monitoredProjects.has(project.id) ? "SLS 已接入" : "未配置",
       status: project.workspace?.status === "FAILED" ? "attention" : "healthy",
       health: project.workspace?.status === "READY" ? 100 : project.workspace ? 60 : 25,
     })),
@@ -230,6 +239,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       sendJson(res, 200, await statePayload(url.searchParams.get("workspaceId") || undefined));
       return;
     }
+    if (await handleRepositoryLogSources(req, res, url, readBody, sendJson)) return;
     const repositoryPath = url.pathname.match(/^\/api\/workspaces\/([^/]+)\/(repository-groups|repository-catalog|repository-branches)$/);
     if (repositoryPath) {
       const runtime = await getWebRuntime();
@@ -286,10 +296,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const project = String(body.project ?? "");
       const logstore = String(body.logstore ?? "");
       const consumerGroup = String(body.consumerGroup ?? "");
-      const accessKeyId = String(body.accessKeyId ?? process.env.ALIBABA_CLOUD_ACCESS_KEY_ID ?? process.env.SLS_ACCESS_KEY_ID ?? "");
-      const accessKeySecret = String(body.accessKeySecret ?? process.env.ALIBABA_CLOUD_ACCESS_KEY_SECRET ?? process.env.SLS_ACCESS_KEY_SECRET ?? "");
-      const securityToken = String(body.securityToken ?? process.env.ALIBABA_CLOUD_SECURITY_TOKEN ?? process.env.SLS_SECURITY_TOKEN ?? "");
-      const config = { endpoint, project, logstore, consumerGroup, accessKeyId, accessKeySecret, ...(securityToken ? { securityToken } : {}) };
+      const config = { endpoint, project, logstore, consumerGroup, ...connectionCredentials(body) };
       const connection = await runtime.sls.createSls({ userId: runtime.userId, projectId: projectId || undefined, workspaceId: workspaceId || undefined, sourceId: body.sourceId ? String(body.sourceId) : undefined }, config);
       const connectionTest = await runtime.sls.verifyConnection(connection.id, config);
       const now = new Date();
@@ -313,9 +320,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const runtime = await getWebRuntime();
       const task = await runtime.prisma.investigationTask.findFirst({
         where: { id: decodeURIComponent(taskDetail[1]!), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
-        include: { events: { orderBy: { sourceTimestamp: "asc" }, take: 100, select: { sourceTimestamp: true, logEvidenceJson: true, traceId: true, requestId: true, dataSourceConnectionId: true } }, project: { select: { pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { pathWithNamespace: true } } } }, errorEvent: { select: { sourceTimestamp: true, logEvidenceJson: true } }, approvals: { select: { decision: true, groupRoleAtApproval: true, approvedAt: true } }, repairRuns: { include: { mergeRequest: true } } },
+        include: { events: { orderBy: { sourceTimestamp: "asc" }, take: 100, select: { sourceTimestamp: true, logEvidenceJson: true, traceId: true, requestId: true, dataSourceConnectionId: true, originProjectId: true, originProject: { select: { pathWithNamespace: true } } } }, project: { select: { pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { pathWithNamespace: true } } } }, errorEvent: { select: { sourceTimestamp: true, logEvidenceJson: true, dataSourceConnectionId: true, dataSourceConnection: { select: { configJson: true } }, originProject: { select: { id: true, pathWithNamespace: true } } } }, approvals: { select: { decision: true, groupRoleAtApproval: true, approvedAt: true } }, repairRuns: { include: { mergeRequest: true } } },
       });
       if (!task) { sendJson(res, 404, { message: "任务不存在" }); return; }
+      const sourceConfig = task.errorEvent.dataSourceConnection.configJson as Record<string, unknown> | null;
       sendJson(res, 200, {
         id: task.id,
         project: task.project?.pathWithNamespace ?? task.workspace?.group.fullPath ?? "Group Workspace",
@@ -325,6 +333,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         occurrenceCount: task.occurrenceCount, requestCount: task.requestCount,
         firstSeenAt: task.firstSeenAt, lastSeenAt: task.lastSeenAt,
         evidenceVersion: task.evidenceVersion, analyzedVersion: task.analyzedVersion,
+        triggerSourceId: task.errorEvent.dataSourceConnectionId,
+        triggerSourceName: task.errorEvent.originProject && typeof sourceConfig?.project === "string" && typeof sourceConfig.logstore === "string" ? sourceConfig.project + "/" + sourceConfig.logstore : null,
+        reportingRepository: task.errorEvent.originProject,
         groupedLogs: task.events, mergedIntoTaskId: task.mergedIntoTaskId,
         detectedAt: task.errorEvent.sourceTimestamp.toISOString(),
         logEvidence: task.errorEvent.logEvidenceJson,

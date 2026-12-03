@@ -7,6 +7,8 @@ export interface InvestigationJob {
   readonly projectId: string | null;
   readonly workspaceId?: string | null;
   readonly repositories?: readonly { id: string; projectPath: string; workspacePath: string | null; branch?: string; externalProjectId?: string }[];
+  readonly originProjectId?: string | null;
+  readonly triggerSourceId?: string;
   readonly errorEventId: string;
   readonly errorEvidence: Prisma.JsonValue;
   readonly relatedLogs: readonly Prisma.JsonValue[];
@@ -58,7 +60,7 @@ export class PrismaInvestigationStore {
           workspaceId: true,
           workspace: { select: { relativePath: true, group: { select: { fullPath: true } }, repositories: { where: { active: true }, select: { investigationBranch: true, project: { select: { id: true, externalProjectId: true, pathWithNamespace: true, workspace: { select: { relativePath: true, status: true } } } } } } } },
           errorEventId: true,
-          errorEvent: { select: { logEvidenceJson: true } },
+          errorEvent: { select: { logEvidenceJson: true, originProjectId: true, dataSourceConnectionId: true, sourceTimestamp: true, traceId: true, requestId: true } },
           evidenceVersion: true,
           project: { select: { pathWithNamespace: true, workspace: { select: { relativePath: true } } } },
         },
@@ -74,8 +76,13 @@ export class PrismaInvestigationStore {
         workspaceId: task.workspaceId,
         repositories: task.workspace?.repositories.map(({ project, investigationBranch }) => ({ id: project.id, externalProjectId: project.externalProjectId, branch: investigationBranch, projectPath: project.pathWithNamespace, workspacePath: project.workspace?.status === "READY" ? project.workspace.relativePath : null })),
         errorEventId: task.errorEventId,
+        triggerSourceId: task.errorEvent.dataSourceConnectionId,
+        originProjectId: task.errorEvent.originProjectId,
         errorEvidence: task.errorEvent.logEvidenceJson,
-        relatedLogs: snapshot.logs,
+        relatedLogs: snapshot.logs.some((log) => log && typeof log === "object" && "eventId" in log && log.eventId === task.errorEventId) ? snapshot.logs : [
+          { eventId: task.errorEventId, sourceId: task.errorEvent.dataSourceConnectionId, originProjectId: task.errorEvent.originProjectId, timestamp: task.errorEvent.sourceTimestamp.toISOString(), traceId: task.errorEvent.traceId, requestId: task.errorEvent.requestId, log: task.errorEvent.logEvidenceJson },
+          ...snapshot.logs.slice(0, 199),
+        ],
         evidenceSummary: snapshot.summary,
         evidenceVersion: task.evidenceVersion,
         projectPath: task.workspace?.group.fullPath ?? task.project?.pathWithNamespace ?? "Unknown scope",

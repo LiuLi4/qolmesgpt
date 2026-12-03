@@ -36,3 +36,6 @@ export type { EvidenceSummary } from "./investigation/evidence.js";
 export { WorkspaceRepositoryService } from "./workspace/repositories.js";
 
 export type { RepositoryVersion } from "./investigation/repositories.js";
+
+export { RepositoryLogSources, slsCredentials } from "./integrations/sls/repository-sources.js";
+export { SlsRequestError } from "./integrations/sls/scope.js";

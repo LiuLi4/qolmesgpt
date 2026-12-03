@@ -15,6 +15,8 @@ export interface EnabledSlsSource {
   readonly enabledAt: Date;
   readonly projectId: string | null;
   readonly workspaceId?: string | null;
+  readonly boundProjectId?: string | null;
+  readonly boundAt?: Date | null;
   readonly endpoint: string;
   readonly project: string;
   readonly logstore: string;
@@ -75,12 +77,17 @@ function sourceTimestamp(record: Readonly<Record<string, string | number>>): Dat
   return date;
 }
 
+/** SLS timestamps have second precision. Do not attribute the ambiguous second of a mid-second adoption. */
+export function originAt(source: { boundProjectId?: string | null; boundAt?: Date | null }, timestampMs: number): string | null {
+  return source.boundProjectId && source.boundAt && Number.isFinite(timestampMs) && timestampMs >= source.boundAt.getTime() ? source.boundProjectId : null;
+}
+
 type Scope = { projectId: string | null; workspaceId?: string | null };
 type Group = { id: string; status: string; createdAt: Date };
 async function lockScope(tx: Prisma.TransactionClient, scope: Scope): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`investigation:${scope.workspaceId ?? scope.projectId}`}, 0))`;
 }
-async function findGroup(tx: Prisma.TransactionClient, scope: Scope, identity: { fingerprint: string; correlationKey: string | null }, timestamp: Date, exclude?: string): Promise<Group | null> {
+async function findGroup(tx: Prisma.TransactionClient, scope: Scope, identity: { fingerprint: string; correlationKey: string | null; originProjectId: string | null }, timestamp: Date, exclude?: string): Promise<Group | null> {
   const base = {
     ...(scope.workspaceId ? { workspaceId: scope.workspaceId } : { projectId: scope.projectId, workspaceId: null }),
     ...(exclude ? { id: { not: exclude } } : {}), mergedIntoTaskId: null,
@@ -91,11 +98,13 @@ async function findGroup(tx: Prisma.TransactionClient, scope: Scope, identity: {
     if (mode === "request" && !identity.correlationKey) continue;
     const group = await tx.investigationTask.findFirst({ where: {
       ...base,
+      // Cross-repository traces may explain propagation. Fingerprints alone must retain the original reporting repository.
+      errorEvent: { originProjectId: mode === "request" && identity.originProjectId && identity.correlationKey?.startsWith("trace:") ? { not: null } : identity.originProjectId },
       ...(mode === "request" ? {
         firstSeenAt: { gte: new Date(timestamp.getTime() - REQUEST_WINDOW_MS) },
         lastSeenAt: { lte: new Date(timestamp.getTime() + REQUEST_WINDOW_MS) },
       } : {}),
-      events: { some: mode === "request" ? { correlationKey: identity.correlationKey } : { fingerprint: identity.fingerprint } },
+      events: { some: mode === "request" ? { correlationKey: identity.correlationKey, ...(identity.correlationKey?.startsWith("trace:") ? {} : { originProjectId: identity.originProjectId }) } : { fingerprint: identity.fingerprint, originProjectId: identity.originProjectId } },
     }, orderBy: { createdAt: "asc" }, select: { id: true, status: true, createdAt: true } });
     if (group) {
       await tx.$queryRaw`SELECT id FROM "InvestigationTask" WHERE id = ${group.id}::uuid FOR UPDATE`;
@@ -123,6 +132,14 @@ async function refreshGroup(tx: Prisma.TransactionClient, group: Group): Promise
   else await tx.outboxMessage.updateMany({ where: { aggregateId: group.id, eventType: "InvestigationRequested", claimedAt: null }, data: { availableAt } });
 }
 
+const eligibleSource: Prisma.DataSourceConnectionWhereInput = {
+  status: "ENABLED",
+  AND: [
+    { OR: [{ workspaceId: null }, { workspace: { automationEnabled: true } }] },
+    { OR: [{ boundProjectId: null }, { boundRepository: { active: true } }] },
+  ],
+};
+
 export class PrismaSlsDetectionStore {
   constructor(private readonly prisma: PrismaClient, private readonly keys: KeyProvider) {}
 
@@ -132,7 +149,7 @@ export class PrismaSlsDetectionStore {
     const claimed = await this.prisma.sLSConsumerState.updateMany({
       where: {
         connectionId,
-        connection: { status: "ENABLED", OR: [{ workspaceId: null }, { workspace: { automationEnabled: true } }] },
+        connection: eligibleSource,
         OR: [{ workerId, leaseExpiresAt: { gt: now } }, { workerId: null }, { leaseExpiresAt: { lt: now } }],
       },
       data: { consumerGroup, workerId, status: "STARTING", leaseExpiresAt: new Date(now.getTime() + 30_000) },
@@ -143,17 +160,35 @@ export class PrismaSlsDetectionStore {
   async renew(connectionId: string, workerId: string): Promise<boolean> {
     const now = new Date();
     const renewed = await this.prisma.sLSConsumerState.updateMany({
-      where: { connectionId, workerId, leaseExpiresAt: { gt: now }, connection: { status: "ENABLED", OR: [{ workspaceId: null }, { workspace: { automationEnabled: true } }] } },
+      where: { connectionId, workerId, leaseExpiresAt: { gt: now }, connection: eligibleSource },
       data: { leaseExpiresAt: new Date(now.getTime() + 30_000) },
     });
     return renewed.count === 1;
   }
 
-  async listEnabled(connectionId?: string): Promise<EnabledSlsSource[]> {
-    const connections = await this.prisma.dataSourceConnection.findMany({
-      where: { status: "ENABLED", type: "ALIYUN_SLS", OR: [{ workspaceId: null }, { workspace: { automationEnabled: true } }], ...(connectionId ? { id: connectionId } : {}) },
-      select: { id: true, projectId: true, workspaceId: true, configJson: true, credentialsCiphertext: true, updatedAt: true, enabledAt: true },
-    });
+  async listEnabled(connectionId?: string, scope?: Scope & { triggerSourceId?: string; originProjectId?: string | null; excludeSourceIds?: readonly string[] }, preferredProjects: readonly string[] = []): Promise<EnabledSlsSource[]> {
+    const where: Prisma.DataSourceConnectionWhereInput = {
+      ...eligibleSource, type: "ALIYUN_SLS",
+      ...(scope ? { workspaceId: scope.workspaceId ?? null, ...(scope.workspaceId ? {} : { projectId: scope.projectId }) } : {}),
+      ...(connectionId ? { id: connectionId } : scope?.excludeSourceIds?.length ? { id: { notIn: [...scope.excludeSourceIds] } } : {}),
+    };
+    const select = { id: true, projectId: true, workspaceId: true, boundProjectId: true, boundAt: true, configJson: true, credentialsCiphertext: true, updatedAt: true, enabledAt: true } as const;
+    // Investigation context handles ten sources plus an overflow indicator. The consumer still lists every eligible source.
+    const connections = scope ? [] : await this.prisma.dataSourceConnection.findMany({ where, select });
+    if (scope) {
+      const append = async (filter: Prisma.DataSourceConnectionWhereInput) => {
+        if (connections.length >= 11) return;
+        const rows = await this.prisma.dataSourceConnection.findMany({
+          where: { AND: [where, filter], id: { notIn: connections.map((c) => c.id) } },
+          select, take: 11 - connections.length, orderBy: { id: "asc" },
+        });
+        connections.push(...rows);
+      };
+      if (scope.triggerSourceId) await append({ id: scope.triggerSourceId });
+      if (preferredProjects.length) await append({ boundProjectId: { in: [...preferredProjects] } });
+      if (scope.originProjectId) await append({ boundProjectId: scope.originProjectId });
+      await append({});
+    }
     const enabled: EnabledSlsSource[] = [];
     for (const connection of connections) {
       try {
@@ -165,6 +200,8 @@ export class PrismaSlsDetectionStore {
           enabledAt: connection.enabledAt ?? connection.updatedAt,
           projectId: connection.projectId,
           workspaceId: connection.workspaceId,
+          boundProjectId: connection.boundProjectId,
+          boundAt: connection.boundAt,
           endpoint: requiredString(settings.endpoint, "endpoint"),
           project: requiredString(settings.project, "project"),
           logstore: requiredString(settings.logstore, "logstore"),
@@ -194,18 +231,37 @@ export class PrismaSlsDetectionStore {
     for (const log of matches) {
       created += await this.prisma.$transaction(async (tx) => {
         await lockScope(tx, source);
-        const actual = await tx.dataSourceConnection.findUniqueOrThrow({ where: { id: source.id }, select: { projectId: true, workspaceId: true } });
+        // Configuration changes lock the workspace before the source. Keep that order
+        // so ownership changes cannot commit between validation and the event insert.
+        if (source.workspaceId) {
+          const [workspace] = await tx.$queryRaw<{ automationEnabled: boolean }[]>`SELECT "automationEnabled" FROM "GroupWorkspace" WHERE id = ${source.workspaceId}::uuid FOR SHARE`;
+          if (workerId && !workspace?.automationEnabled) throw new Error("SLS workspace is paused");
+        }
+        const [actual] = await tx.$queryRaw<{ projectId: string | null; workspaceId: string | null; boundProjectId: string | null; boundAt: Date | null; status: string }[]>`
+          SELECT "projectId", "workspaceId", "boundProjectId", "boundAt", status FROM "DataSourceConnection" WHERE id = ${source.id}::uuid FOR SHARE`;
+        if (!actual || actual.status === "PAUSED") throw new Error("SLS source is missing or paused");
+        if (workerId) {
+          const lease = await tx.$queryRaw<{ valid: boolean }[]>`SELECT ("workerId" = ${workerId} AND "leaseExpiresAt" > clock_timestamp()) AS valid
+            FROM "SLSConsumerState" WHERE "connectionId" = ${source.id}::uuid FOR SHARE`;
+          if (actual.status !== "ENABLED" || !lease[0]?.valid) throw new Error("SLS worker lost its connection lease");
+        }
         if (actual.projectId !== source.projectId || (actual.workspaceId ?? null) !== (source.workspaceId ?? null)) throw new Error("SLS source scope mismatch");
+        if (actual.boundProjectId) {
+          // Serialize in-flight writes with removal from the saved repository list.
+          const membership = await tx.$queryRaw<{active: boolean}[]>`SELECT active FROM "WorkspaceRepository"
+            WHERE "workspaceId" = ${actual.workspaceId}::uuid AND "projectId" = ${actual.boundProjectId}::uuid FOR SHARE`;
+          if (!membership[0]?.active) throw new Error("SLS source repository is inactive");
+        }
         const existing = await tx.errorEvent.findUnique({ where: { dataSourceConnectionId_sourcePositionKey: { dataSourceConnectionId: source.id, sourcePositionKey: log.sourcePositionKey } }, select: { id: true } });
         if (existing) return 0;
         const sourceDate = sourceTimestamp(log.record);
         const identity = aggregationIdentity(log.record);
         const event = await tx.errorEvent.create({ data: {
-          dataSourceConnectionId: source.id, sourcePositionKey: log.sourcePositionKey, sourceTimestamp: sourceDate,
+          dataSourceConnectionId: source.id, originProjectId: originAt(actual, sourceDate.getTime()), sourcePositionKey: log.sourcePositionKey, sourceTimestamp: sourceDate,
           logEvidenceJson: evidence(log.record, [source.accessKeyId ?? "", source.accessKeySecret ?? "", source.securityToken ?? ""]),
           ...identity,
         } });
-        const candidate = await findGroup(tx, source, identity, sourceDate);
+        const candidate = await findGroup(tx, source, event, sourceDate);
         if (candidate) {
           await tx.errorEvent.update({ where: { id: event.id }, data: { taskId: candidate.id } });
           await refreshGroup(tx, candidate);
@@ -259,7 +315,7 @@ export class PrismaSlsDetectionStore {
     const summary = object(current?.checkpointSummary);
     const recentLogs = logs.slice(-5).map(({ record }) => evidence(record, [source.accessKeyId, source.accessKeySecret, source.securityToken ?? ""]));
     const result = await this.prisma.sLSConsumerState.updateMany({
-      where: { connectionId: source.id, workerId, leaseExpiresAt: { gt: new Date() }, connection: { status: "ENABLED", OR: [{ workspaceId: null }, { workspace: { automationEnabled: true } }] } },
+      where: { connectionId: source.id, workerId, leaseExpiresAt: { gt: new Date() }, connection: eligibleSource },
       data: { checkpointSummary: {
         ...summary as Prisma.InputJsonObject,
         logsConsumed: Number(summary.logsConsumed ?? 0) + logs.length,
@@ -275,7 +331,7 @@ export class PrismaSlsDetectionStore {
     const previous = object((await this.prisma.sLSConsumerState.findUnique({ where: { connectionId } }))?.checkpointSummary);
     const metrics = Object.fromEntries(["logsConsumed", "tasksCreated", "lastLogAt", "recentLogs"].filter((key) => key in previous).map((key) => [key, previous[key]])) as Prisma.InputJsonObject;
     const result = await this.prisma.sLSConsumerState.updateMany({
-      where: { connectionId, workerId, leaseExpiresAt: { gt: new Date() }, connection: { status: "ENABLED", OR: [{ workspaceId: null }, { workspace: { automationEnabled: true } }] } },
+      where: { connectionId, workerId, leaseExpiresAt: { gt: new Date() }, connection: eligibleSource },
       data: { consumerGroup, status, shardAssignments: [...assignments], checkpointSummary: { ...metrics, ...summary }, ...(status === "RUNNING" ? { lastHeartbeatAt: new Date() } : {}) },
     });
     if (result.count !== 1) throw new Error("SLS worker lost its connection lease");

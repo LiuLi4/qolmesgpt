@@ -4,16 +4,20 @@ import { devNull } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { safeWorkspacePath } from "../workspace/group.js";
+import { referencedProjects } from "./repository-leads.js";
 import { validBranch } from "../workspace/repositories.js";
 
 const exec = promisify(execFile);
 export interface RepositoryVersion {
   projectId: string; projectPath: string; branch: string; commitSha: string | null;
+  reason?: string;
+  diagnosticMatches?: { evidenceId: string; locations: string[] }[];
   readAt: string; status: "READ" | "FAILED"; errorCode?: string;
 }
 export interface RepositorySnapshot {
   version: RepositoryVersion;
   search(terms: readonly string[]): Promise<string[]>;
+  references?(aliases: ReadonlyMap<string, string>, onPartial?: () => void): Promise<{ projectId: string; location: string }[]>;
   close(): Promise<void>;
 }
 
@@ -45,6 +49,29 @@ export async function snapshotRepository(root: string, input: { projectId: strin
         let output = "";
         try { output = await run(args); } catch (error) { if ((error as { code?: number }).code !== 1) throw new Error("REPOSITORY_SEARCH_FAILED"); }
         return [...new Set(output.split("\n").flatMap((line) => { const m = /^[a-f0-9]+:([^:]+):(\d+):/.exec(line); return m ? [`${m[1]}:${m[2]}`] : []; }))].slice(0, 60);
+      },
+      references: async (aliases, onPartial) => {
+        if (!aliases.size) return [];
+        const paths = ["*.ts", "*.tsx", "*.js", "*.py", "*.go", "*.java", "*.md", "*.rst", "*.adoc", "README*", "*.yaml", "*.yml", "*.toml", "*.json", "*.conf", "*.properties", "*.env.example", ":(exclude)*secret*", ":(exclude)*lock*", ":(exclude)*vendor/*", ":(exclude)*node_modules/*"];
+        let output: string;
+        try { output = await run(["grep", "-n", "-I", "-F", ...[...aliases.keys()].flatMap((name) => ["-e", name]), commitSha, "--", ...paths]); }
+        catch (error) {
+          const failure = error as { code?: number | string; stdout?: string };
+          if (failure.code === 1) return [];
+          if (failure.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" || typeof failure.stdout !== "string") throw new Error("REPOSITORY_SEARCH_FAILED");
+          // Consume only complete lines from the capped stdout. Never return source text.
+          onPartial?.();
+          output = failure.stdout.slice(0, Math.max(0, failure.stdout.lastIndexOf("\n")));
+        }
+        const found = new Map<string, string>();
+        for (const line of output.split("\n")) {
+          const match = /^[a-f0-9]+:([^:]+):(\d+):(.*)$/.exec(line);
+          if (!match) continue;
+          for (const projectId of referencedProjects(match[3]!, aliases)) {
+            if (!found.has(projectId)) found.set(projectId, `${match[1]}:${match[2]}`);
+          }
+        }
+        return [...found].map(([projectId, location]) => ({ projectId, location }));
       },
       close: () => rm(path, { recursive: true, force: true }),
     };
