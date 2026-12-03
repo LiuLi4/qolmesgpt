@@ -5,6 +5,7 @@ import { parseEncryptedSecret } from "../integrations/gitlab/types.js";
 import { fileURLToPath } from "node:url";
 import { decryptSecret, loadCredentialKey } from "@qolmesgpt/security";
 import { PrismaSlsDetectionStore } from "../detection/prisma.js";
+import { resolveWorkloadOrigin } from "./workload-origin.js";
 import { prepareInvestigation } from "./context.js";
 import type { InvestigationJob } from "./prisma.js";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -25,7 +26,8 @@ export async function readInvestigationProject(api: GitLabApi, projectId: string
 export async function createInvestigationRuntime() {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error("DATABASE_URL is required");
-  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+  const schema = new URL(connectionString).searchParams.get("schema") ?? undefined;
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }, { schema }) });
   const { keys } = await loadCredentialKey();
   const sources = new PrismaSlsDetectionStore(prisma, keys);
   const root = process.env.QOLMESGPT_WORKSPACE_ROOT ?? fileURLToPath(new URL("../../../web/.qolmesgpt-workspaces/", import.meta.url));
@@ -34,6 +36,7 @@ export async function createInvestigationRuntime() {
     if (!job.workspaceId || !repo.branch) throw new Error("REPOSITORY_CONFIGURATION_MISSING");
     const link = await prisma.workspaceRepository.findFirst({ where: { workspaceId: job.workspaceId, projectId: repo.id, active: true }, include: { project: { include: { connection: true } }, workspace: { include: { group: true } } } });
     if (!link || link.project.connectionId !== link.workspace.group.connectionId || link.project.connection.status !== "ACTIVE" || (link.project.connection.expiresAt && link.project.connection.expiresAt <= new Date())) throw new Error("REPOSITORY_ACCESS_UNAVAILABLE");
+    if (link.investigationBranch !== repo.branch) throw new Error("REPOSITORY_CONFIGURATION_MISSING");
     const token = decryptSecret(parseEncryptedSecret(link.project.connection.accessTokenCiphertext), keys);
     const api = gitBeakerApiFactory.create(link.project.connection.instanceUrl, token, { queryTimeout: 10_000 });
     const remaining = deadline - Date.now();
@@ -42,5 +45,16 @@ export async function createInvestigationRuntime() {
     if (project.pathWithNamespace !== repo.projectPath) throw new Error("REPOSITORY_IDENTITY_CHANGED");
     return snapshotRepository(root, { projectId: repo.id, projectPath: repo.projectPath, branch: repo.branch, remoteUrl: project.remoteUrl ?? `${project.webUrl}.git`, instanceUrl: link.project.connection.instanceUrl, token, deadline });
   };
-  return { prepare: (job: InvestigationJob) => prepareInvestigation(job, sources, root, undefined, job.workspaceId ? openSnapshot(job) : undefined), store: new PrismaInvestigationStore(prisma), close: () => prisma.$disconnect() };
+  const store = new PrismaInvestigationStore(prisma);
+  async function prepare(job: InvestigationJob, owner: string) {
+    if (job.workspaceId) {
+      if (!job.triggerSourceId) throw new Error("Workspace investigation source missing");
+      const projectId = await resolveWorkloadOrigin(prisma, keys, job.workspaceId, job.triggerSourceId, job.errorEvidence);
+      const identified = await store.recordOrigin(job, owner, projectId);
+      if (!identified) return null;
+      job = identified;
+    }
+    return prepareInvestigation(job, sources, root, undefined, job.workspaceId ? openSnapshot(job) : undefined);
+  }
+  return { prepare, store, close: () => prisma.$disconnect() };
 }

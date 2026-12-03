@@ -15,7 +15,7 @@ process.once("SIGTERM", () => controller.abort());
 
 try {
   while (!controller.signal.aborted) {
-    const claimed = await runInvestigationOnce(runtime.store, { investigate: async (job, signal) => { signal?.throwIfAborted(); const prepared = await runtime.prepare(job); signal?.throwIfAborted(); return client.investigate(prepared, signal); } }, owner);
+    const claimed = await runInvestigationOnce(runtime.store, client, owner, runtime.prepare);
     if (!claimed) await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
 } finally {

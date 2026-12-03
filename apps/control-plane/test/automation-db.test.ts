@@ -17,7 +17,7 @@ test("workspace pause fences consumers and investigation claims, persists, and r
     const group = await p.gitLabGroup.create({ data: { connectionId: connection.id, externalGroupId: "1", fullPath: "group" } });
     const workspace = await p.groupWorkspace.create({ data: { groupId: group.id, relativePath: "group", status: "READY" } });
     const keys = { getKey: () => Buffer.alloc(32) };
-    const source = await p.dataSourceConnection.create({ data: { workspaceId: workspace.id, type: "ALIYUN_SLS", status: "ENABLED", configJson: { endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "logs", logstore: "staging" }, credentialsCiphertext: JSON.stringify(encryptSecret(JSON.stringify({ accessKeyId: "id", accessKeySecret: "secret" }), "v1", keys)), credentialKeyVersion: "v1", enabledAt: new Date() } });
+    const source = await p.dataSourceConnection.create({ data: { workspaceId: workspace.id, type: "ALIYUN_SLS", status: "ENABLED", streamKey: "logs/staging", configJson: { endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "logs", logstore: "staging" }, credentialsCiphertext: JSON.stringify(encryptSecret(JSON.stringify({ accessKeyId: "id", accessKeySecret: "secret" }), "v1", keys)), credentialKeyVersion: "v1", enabledAt: new Date() } });
     const detection = new PrismaSlsDetectionStore(p, keys);
     const investigations = new PrismaInvestigationStore(p);
     const automation = new WorkspaceAutomationService(p);

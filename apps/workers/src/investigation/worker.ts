@@ -4,13 +4,13 @@ type Store = {
   isAutomationEnabled?(taskId: string): Promise<boolean>;
   defer?(outboxId: string, owner: string): Promise<void>;
   claim(owner: string): Promise<InvestigationJob | null>;
-  complete(outboxId: string, owner: string, result: InvestigationResult, evidenceVersion: number): Promise<void>;
+  complete(outboxId: string, owner: string, result: InvestigationResult, evidenceVersion: number, repositoryConfigVersion?: number): Promise<void>;
   fail(outboxId: string, owner: string, error: { code: string; message: string }, retryAt: Date | null): Promise<void>;
 };
 
 const RETRY_DELAYS_MS = [30_000, 120_000];
 
-export async function runInvestigationOnce(store: Store, client: HolmesClient, owner: string): Promise<boolean> {
+export async function runInvestigationOnce(store: Store, client: HolmesClient, owner: string, prepare?: (job: InvestigationJob, owner: string) => Promise<InvestigationJob | null>): Promise<boolean> {
   const job = await store.claim(owner);
   if (!job) return false;
   const controller = new AbortController();
@@ -26,10 +26,15 @@ export async function runInvestigationOnce(store: Store, client: HolmesClient, o
   const timer = store.isAutomationEnabled ? setInterval(() => { void check(); }, 1000) : undefined;
   try {
     controller.signal.throwIfAborted();
-    const result = await client.investigate(job, controller.signal);
+    const prepared = prepare ? await prepare(job, owner) : job;
+    if (!prepared) return true;
+    if (prepared.workspaceId && (!prepare || !prepared.originProjectId)) throw new Error("HOLMES_WORKLOAD_IDENTIFICATION_REQUIRED");
     await check();
     controller.signal.throwIfAborted();
-    await store.complete(job.outboxId, owner, result, job.evidenceVersion);
+    const result = await client.investigate(prepared, controller.signal);
+    await check();
+    controller.signal.throwIfAborted();
+    await store.complete(job.outboxId, owner, result, job.evidenceVersion, job.repositoryConfigVersion);
   } catch (error) {
     if (controller.signal.aborted && store.defer) {
       await store.defer(job.outboxId, owner);

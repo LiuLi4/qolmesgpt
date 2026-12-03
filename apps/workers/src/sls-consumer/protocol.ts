@@ -111,6 +111,8 @@ function parseLogGroups(bytes: Uint8Array): Record<string, unknown>[] {
   return extractArray(result.logGroupList, []) as Record<string, unknown>[];
 }
 
+const slsMetadataFields = new Set(["__time__", "__time_ns_part__", "__source__", "__topic__"]);
+
 function flattenLogGroups(groups: readonly Record<string, unknown>[], shard: number, cursor: string): SlsPulledLog[] {
   const logs: SlsPulledLog[] = [];
   for (const groupValue of groups) {
@@ -131,7 +133,9 @@ function flattenLogGroups(groups: readonly Record<string, unknown>[], shard: num
       for (const [key, value] of tags) record[key] = value;
       for (const contentValue of extractArray(log.Contents, [])) {
         const content = object(contentValue);
-        if (typeof content.Key === "string" && typeof content.Value === "string") record[content.Key] = content.Value;
+        if (typeof content.Key !== "string" || typeof content.Value !== "string") continue;
+        if (slsMetadataFields.has(content.Key) || content.Key.startsWith("__tag__:")) continue;
+        record[content.Key] = content.Value;
       }
       logs.push({ record, sourcePositionKey: `shard:${shard}:cursor:${cursor}:ordinal:${logs.length}` });
     }

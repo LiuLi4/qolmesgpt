@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AliyunSlsAdapter } from "../dist/integrations/sls/adapter.js";
 import { classifySlsError } from "../dist/integrations/sls/classifier.js";
-import { DataSourceRoutes } from "../dist/routes/data-sources.js";
 import type { SlsClient, SlsClientFactory, SlsConfig } from "../dist/integrations/sls/types.js";
 
 const config: SlsConfig = {
@@ -92,39 +91,4 @@ test("SLS adapter rejects unbounded reads and invalid endpoints", async () => {
   assert.equal(invalid.errorCode, "SLS_REQUEST_FAILED");
   const result = await adapter.readSample(config, { from: new Date(0), to: new Date(20 * 60_000) }, 101);
   assert.equal(result.status, "failed");
-});
-
-test("data source route persists normalized config but returns only a safe summary", async () => {
-  let saved: Record<string, unknown> | undefined;
-  const routes = new DataSourceRoutes({
-    create: async (projectId, config) => {
-      saved = { projectId, config };
-      return { id: "source-1", status: "CONFIGURED" as const };
-    },
-  });
-  const result = await routes.createSls({ userId: "user-1", projectId: "project-1" }, config);
-  assert.deepEqual(result.config, { endpoint: config.endpoint, project: config.project, logstore: config.logstore, credentialsConfigured: true });
-  assert.equal(JSON.stringify(result).includes("accessKey"), false);
-  assert.equal((saved?.config as SlsConfig).project, config.project);
-});
-
-test("enablement requires both successful verification records", async () => {
-  let connectionPassed = false;
-  let readPassed = false;
-  const routes = new DataSourceRoutes(
-    { create: async () => ({ id: "source-1", status: "CONFIGURED" as const }) },
-    new AliyunSlsAdapter(factory(new FakeSlsClient())),
-    {
-      async matchesConfig(_id, input) { return input.project === config.project; },
-      async recordConnection(_id, result) { connectionPassed = result.status === "passed"; },
-      async recordRead(_id, result) { readPassed = result.status !== "failed"; },
-      async canEnable() { return connectionPassed && readPassed; },
-      async enable() { return { status: "ENABLED" as const }; },
-    },
-  );
-  await assert.rejects(routes.enable("source-1"), /both pass/);
-  await routes.verifyConnection("source-1", config);
-  await routes.verifyRead("source-1", config, { from: new Date("2026-11-16T08:30:00Z"), to: new Date("2026-11-16T08:35:00Z") }, 10);
-  await assert.rejects(routes.verifyConnection("source-1", { ...config, project: "another-project" }), /does not match/);
-  assert.deepEqual(await routes.enable("source-1"), { status: "ENABLED" });
 });

@@ -1,3 +1,4 @@
+import { cachedWorkloadOrigin, workloadIdentity } from "./workload-origin.js";
 import { loadTaskEvidence, type EvidenceSummary } from "./evidence.js";
 import { Prisma, type PrismaClient } from "../generated/prisma/client.js";
 
@@ -13,6 +14,7 @@ export interface InvestigationJob {
   readonly errorEvidence: Prisma.JsonValue;
   readonly relatedLogs: readonly Prisma.JsonValue[];
   readonly evidenceVersion: number;
+  readonly repositoryConfigVersion?: number;
   readonly evidenceSummary?: EvidenceSummary;
   readonly projectPath: string;
   readonly workspacePath: string | null;
@@ -58,7 +60,7 @@ export class PrismaInvestigationStore {
           id: true,
           projectId: true,
           workspaceId: true,
-          workspace: { select: { relativePath: true, group: { select: { fullPath: true } }, repositories: { where: { active: true }, select: { investigationBranch: true, project: { select: { id: true, externalProjectId: true, pathWithNamespace: true, workspace: { select: { relativePath: true, status: true } } } } } } } },
+          workspace: { select: { repositoryConfigVersion: true, relativePath: true, group: { select: { fullPath: true } }, repositories: { where: { active: true }, select: { investigationBranch: true, project: { select: { id: true, externalProjectId: true, pathWithNamespace: true, workspace: { select: { relativePath: true, status: true } } } } } } } },
           errorEventId: true,
           errorEvent: { select: { logEvidenceJson: true, originProjectId: true, dataSourceConnectionId: true, sourceTimestamp: true, traceId: true, requestId: true } },
           evidenceVersion: true,
@@ -74,6 +76,7 @@ export class PrismaInvestigationStore {
         taskId: task.id,
         projectId: task.projectId,
         workspaceId: task.workspaceId,
+        repositoryConfigVersion: task.workspace?.repositoryConfigVersion,
         repositories: task.workspace?.repositories.map(({ project, investigationBranch }) => ({ id: project.id, externalProjectId: project.externalProjectId, branch: investigationBranch, projectPath: project.pathWithNamespace, workspacePath: project.workspace?.status === "READY" ? project.workspace.relativePath : null })),
         errorEventId: task.errorEventId,
         triggerSourceId: task.errorEvent.dataSourceConnectionId,
@@ -92,14 +95,71 @@ export class PrismaInvestigationStore {
     });
   }
 
-  async complete(outboxId: string, owner: string, result: InvestigationResult, evidenceVersion: number): Promise<void> {
+  /** Fence repository identification against configuration changes, pause, and outbox lease loss. */
+  async recordOrigin(job: InvestigationJob, owner: string, resolved: string | null): Promise<InvestigationJob | null> {
+    const { workspaceId, triggerSourceId } = job;
+    if (!workspaceId || !triggerSourceId) throw new Error("Workspace investigation source missing");
+    const workloadKey = workloadIdentity(job.errorEvidence);
+    return this.prisma.$transaction(async tx => {
+      const [workspace] = await tx.$queryRaw<{ repositoryConfigVersion: number; automationEnabled: boolean }[]>`
+        SELECT "repositoryConfigVersion", "automationEnabled" FROM "GroupWorkspace" WHERE id = ${workspaceId}::uuid FOR SHARE`;
+      const [task] = await tx.$queryRaw<{ evidenceVersion: number }[]>`
+        SELECT "evidenceVersion" FROM "InvestigationTask" WHERE id = ${job.taskId}::uuid AND "workspaceId" = ${workspaceId}::uuid AND status = 'INVESTIGATING' FOR UPDATE`;
+      if (!workspace?.automationEnabled || !task || !await tx.outboxMessage.findFirst({ where: { id: job.outboxId, aggregateId: job.taskId, claimOwner: owner } })) {
+        throw new Error("Investigation outbox lease lost");
+      }
+      if (workspace.repositoryConfigVersion !== job.repositoryConfigVersion || task.evidenceVersion !== job.evidenceVersion) {
+        await tx.investigationTask.update({ where: { id: job.taskId }, data: { status: "INVESTIGATION_PENDING" } });
+        await tx.outboxMessage.update({ where: { id: job.outboxId }, data: { claimOwner: null, claimedAt: null, attempts: 0 } });
+        return null;
+      }
+      const confirmed = workloadKey && resolved && await cachedWorkloadOrigin(tx, workspaceId, triggerSourceId, job.errorEvidence) === resolved ? resolved : null;
+      await tx.errorEvent.update({
+        where: { id: job.errorEventId, dataSourceConnectionId: triggerSourceId },
+        data: { originProjectId: confirmed, workloadKey },
+      });
+      if (!confirmed) {
+        await tx.investigationTask.update({ where: { id: job.taskId }, data: {
+          status: "PENDING_IDENTIFICATION", analyzedVersion: 0, investigationResultJson: {
+            identificationReason: workloadKey ? "现有工作负载与仓库证据尚未确认唯一的报错仓库。" : "触发日志缺少足以识别工作负载的运行时元数据。",
+          },
+        } });
+        await tx.taskRepository.deleteMany({ where: { taskId: job.taskId } });
+        await tx.outboxMessage.delete({ where: { id: job.outboxId } });
+        return null;
+      }
+      // Pre-migration events may have no indexed workload key. Recover it only from their own stored evidence.
+      const recoveredIds: string[] = [];
+      const relatedLogs = job.relatedLogs.map(entry => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry) || entry.sourceId !== triggerSourceId ||
+            typeof entry.eventId !== "string" || workloadIdentity(entry.log) !== workloadKey) return entry;
+        recoveredIds.push(entry.eventId);
+        return { ...entry, originProjectId: confirmed };
+      });
+      await tx.errorEvent.updateMany({
+        where: { taskId: job.taskId, dataSourceConnectionId: triggerSourceId, OR: [
+          { workloadKey }, { workloadKey: null, id: { in: recoveredIds } },
+        ] },
+        data: { workloadKey, originProjectId: confirmed },
+      });
+      return { ...job, originProjectId: confirmed, relatedLogs };
+    });
+  }
+
+  async complete(outboxId: string, owner: string, result: InvestigationResult, evidenceVersion: number, repositoryConfigVersion?: number): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
-      const message = await tx.outboxMessage.findUnique({ where: { id: outboxId }, select: { aggregateId: true, claimOwner: true } });
+      const message = await tx.outboxMessage.findUnique({ where: { id: outboxId }, select: { aggregateId: true, claimOwner: true, task: { select: { workspaceId: true } } } });
       if (!message || message.claimOwner !== owner) throw new Error("Investigation outbox lease lost");
+      let configChanged = false;
+      if (message.task?.workspaceId && repositoryConfigVersion !== undefined) {
+        const [workspace] = await tx.$queryRaw<{ repositoryConfigVersion: number }[]>`
+          SELECT "repositoryConfigVersion" FROM "GroupWorkspace" WHERE id = ${message.task.workspaceId}::uuid FOR SHARE`;
+        configChanged = workspace?.repositoryConfigVersion !== repositoryConfigVersion;
+      }
       await tx.$queryRaw`SELECT id FROM "InvestigationTask" WHERE id = ${message.aggregateId}::uuid FOR UPDATE`;
       if (!(await tx.outboxMessage.findFirst({ where: { id: outboxId, claimOwner: owner } }))) throw new Error("Investigation outbox lease lost");
       const task = await tx.investigationTask.findUniqueOrThrow({ where: { id: message.aggregateId }, select: { workspaceId: true, projectId: true, evidenceVersion: true } });
-      if (task.evidenceVersion !== evidenceVersion) {
+      if (task.evidenceVersion !== evidenceVersion || configChanged) {
         await tx.investigationTask.update({ where: { id: message.aggregateId }, data: { status: "INVESTIGATION_PENDING", investigationResultJson: Prisma.DbNull, analyzedVersion: 0 } });
         await tx.outboxMessage.update({ where: { id: outboxId }, data: { claimedAt: null, claimOwner: null, attempts: 0, availableAt: new Date(Date.now() + 10_000) } });
         return;
@@ -132,7 +192,7 @@ export class PrismaInvestigationStore {
 
   async retry(taskId: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
-      const claimed = await tx.investigationTask.updateMany({ where: { id: taskId, mergedIntoTaskId: null, status: { in: ["FAILED", "INVESTIGATION_PENDING", "AWAITING_APPROVAL"] }, approvals: { none: {} }, repairRuns: { none: {} }, OR: [{ workspaceId: null }, { workspace: { automationEnabled: true } }] }, data: { status: "INVESTIGATION_PENDING", investigationResultJson: Prisma.DbNull, analyzedVersion: 0 } });
+      const claimed = await tx.investigationTask.updateMany({ where: { id: taskId, mergedIntoTaskId: null, status: { in: ["FAILED", "PENDING_IDENTIFICATION", "INVESTIGATION_PENDING", "AWAITING_APPROVAL"] }, approvals: { none: {} }, repairRuns: { none: {} }, OR: [{ workspaceId: null }, { workspace: { automationEnabled: true } }] }, data: { status: "INVESTIGATION_PENDING", investigationResultJson: Prisma.DbNull, analyzedVersion: 0 } });
       if (claimed.count !== 1) throw new Error("Task cannot be retried while investigating, approved or repairing");
       await tx.outboxMessage.deleteMany({ where: { aggregateId: taskId, eventType: "InvestigationRequested" } });
       await tx.outboxMessage.create({ data: { aggregateType: "InvestigationTask", aggregateId: taskId, eventType: "InvestigationRequested", payload: { taskId } } });

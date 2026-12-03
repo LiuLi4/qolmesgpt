@@ -7,7 +7,8 @@ import { AliyunSlsAdapter } from "../integrations/sls/adapter.js";
 import { packInvestigationEvidence, prioritizeEvidence, requestKey, evidenceCorrelation, evidenceFields, evidenceIdOf, completionLog } from "./evidence.js";
 import { repositoryAliases, referencedProjects } from "./repository-leads.js";
 import { correlationIdentity, logFields } from "../detection/aggregation.js";
-import { evidence, originAt, type EnabledSlsSource, type PrismaSlsDetectionStore } from "../detection/prisma.js";
+import { evidence, type EnabledSlsSource, type PrismaSlsDetectionStore } from "../detection/prisma.js";
+import { workloadIdentity } from "./workload-origin.js";
 import type { RepositorySnapshot, RepositoryVersion } from "./repositories.js";
 import type { InvestigationJob } from "./prisma.js";
 
@@ -28,6 +29,15 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
   const localOwners = new Set(requests.map((e) => e.originProjectId).filter((id): id is string => typeof id === "string"));
   const localOnly = localOwners.size > 0 && requests.every((e) => e.originProjectId && !evidenceCorrelation(e).traceId);
   const visited = new Set<string>();
+  const origins = new Map<string, string | null>();
+  async function lookup(sourceId: string, record: unknown) {
+    if (!job.workspaceId) return null;
+    const key = workloadIdentity(record);
+    if (!key) return null;
+    const scoped = sourceId + "/" + key;
+    if (!origins.has(scoped)) origins.set(scoped, await sources.cachedOrigin(job.workspaceId, sourceId, record));
+    return origins.get(scoped) ?? null;
+  }
   let remainingMs = 20_000;
   let incomplete = false;
   function gap(message: string) {
@@ -40,12 +50,12 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
     const end = Math.min(deadline, start + remainingMs);
     const fetchCandidates = async () => {
       const eligible = await sources.listEnabled(undefined, { ...job, excludeSourceIds: [...visited] }, [...(localOnly ? localOwners : []), ...preferred.keys()]);
-      return eligible.filter((source) => !visited.has(source.id) && (!localOnly || Boolean(source.boundProjectId && localOwners.has(source.boundProjectId))) && (job.workspaceId ? source.workspaceId === job.workspaceId : source.projectId === job.projectId && !source.workspaceId));
+      return eligible.filter((source) => !visited.has(source.id) && (!localOnly || source.id === job.triggerSourceId || source.mappedProjectIds?.some((id) => localOwners.has(id))) && (job.workspaceId ? source.workspaceId === job.workspaceId : source.projectId === job.projectId && !source.workspaceId));
     };
     function priority(source: EnabledSlsSource) {
       if (source.id === job.triggerSourceId) return 0;
-      if (source.boundProjectId && preferred.has(source.boundProjectId)) return 1;
-      if (job.originProjectId && source.boundProjectId === job.originProjectId) return 2;
+      if (source.mappedProjectIds?.some((id) => preferred.has(id))) return 1;
+      if (job.originProjectId && source.mappedProjectIds?.includes(job.originProjectId)) return 2;
       return 3;
     }
     try {
@@ -65,7 +75,7 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
           const id = trace ?? requestId;
           const time = new Date(String(event.timestamp)).getTime();
           if (!id || !Number.isFinite(time)) continue;
-          if (!trace && event.originProjectId && source.boundProjectId !== event.originProjectId) continue;
+          if (!trace && event.originProjectId && source.id !== event.sourceId && !source.mappedProjectIds?.includes(String(event.originProjectId))) continue;
           const result = await adapter.search(source, `"${id}"`, { from: new Date(time - 5 * 60_000), to: new Date(time + 5 * 60_000) }, 100, Math.max(1, end - Date.now()));
           if (result.status === "failed") incomplete = true;
           diagnostics.push(`${source.id}: ${result.status}${result.errorCode ? ` (${result.errorCode})` : ""}; trace/request=${id}; ±5min; limit=100`);
@@ -74,7 +84,7 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
             const live = correlationIdentity(log);
             if ((trace ? live.traceId : live.requestId) !== id) continue;
             const sourceTime = record.__time__ == null || record.__time__ === "" ? NaN : new Date(Number(record.__time__) * 1000).getTime();
-            const originProjectId = originAt(source, sourceTime);
+            const originProjectId = await lookup(source.id, record);
             if (!trace && (event.originProjectId ?? null) !== originProjectId) continue;
             if (!trace && ((log.service ?? "") !== (fields.service ?? "") || (!fields.service && source.id !== event.sourceId))) continue;
             matched.push({ sourceId: source.id, originProjectId, traceId: live.traceId, requestId: live.requestId,
@@ -118,7 +128,8 @@ export async function prepareInvestigation(job: InvestigationJob, sources: Prism
   const started = Date.now();
   const relatedLogs: unknown[] = [...job.relatedLogs];
   const diagnostics: string[] = [];
-  if (job.workspaceId && job.originProjectId) {
+  if (job.workspaceId) {
+    if (!job.originProjectId) throw new Error("HOLMES_REPOSITORY_PENDING_IDENTIFICATION");
     return prepareBoundInvestigation(job, job.originProjectId, sources, adapter, relatedLogs, diagnostics, openSnapshot);
   }
   const collector = logCollector(job, sources, adapter, relatedLogs, diagnostics);
@@ -126,26 +137,9 @@ export async function prepareInvestigation(job: InvestigationJob, sources: Prism
   const sampledRequests = collector.sampledRequests;
   const terms = new Set(searchTerms(job.errorEvidence, relatedLogs));
   const codeEvidence: string[] = [];
-  const repositoryVersions: RepositoryVersion[] = [];
   const rootPath = await realpath(root).catch(() => null);
   if (!rootPath) diagnostics.push("Workspace checkout root unavailable; code locations not collected");
   for (const repo of (job.repositories ?? [{ id: job.projectId ?? "", projectPath: job.projectPath, workspacePath: job.workspacePath }]).slice(0, 30)) {
-    if (openSnapshot && job.workspaceId) {
-      let snapshot: RepositorySnapshot | undefined;
-      try {
-        if (Date.now() - started > 70_000) throw new Error("REPOSITORY_BUDGET_EXCEEDED");
-        snapshot = await openSnapshot(repo);
-        const locations = await snapshot.search([...terms]);
-        repositoryVersions.push(snapshot.version);
-        codeEvidence.push(`Repository ${repo.id} (${repo.projectPath}); selected branch ${snapshot.version.branch}; actual commit ${snapshot.version.commitSha}; matching source locations (source text withheld): ${JSON.stringify(locations)}`);
-      } catch (error) {
-        // Only fixed internal classifications may reach prompts/UI; provider messages can contain secrets.
-        const errorCode = errorClassification(error);
-        repositoryVersions.push({ projectId: repo.id, projectPath: repo.projectPath, branch: repo.branch ?? "", commitSha: null, readAt: new Date().toISOString(), status: "FAILED", errorCode });
-        diagnostics.push(`${repo.projectPath}: ${errorCode}; selected branch could not be read; no cache/default fallback; evidence incomplete`);
-      } finally { await snapshot?.close(); }
-      continue;
-    }
     if (!repo.workspacePath || !rootPath) continue;
     if (Date.now() - started > 35_000) { diagnostics.push("Code context collection time budget reached"); break; }
     try {
@@ -162,11 +156,10 @@ export async function prepareInvestigation(job: InvestigationJob, sources: Prism
       if (codeEvidence.join("").length > 35_000) break;
     } catch { diagnostics.push(`${repo.projectPath}: code checkout unavailable or search failed`); }
   }
-  if (openSnapshot && job.workspaceId) for (const repo of (job.repositories ?? []).slice(30)) repositoryVersions.push({ projectId: repo.id, projectPath: repo.projectPath, branch: repo.branch ?? "", commitSha: null, readAt: new Date().toISOString(), status: "FAILED", errorCode: "REPOSITORY_BUDGET_EXCEEDED" });
   // Both loops are bounded: at most 6 requests * 10 sources * 100 records plus 200 stored events.
   // Leave the final budget decision to the shared packer so no intermediate slice silently drops evidence.
   relatedLogs.unshift({ contextDiagnostics: diagnostics, sampledRequests, note: "Context is bounded; empty results do not prove absence of errors." });
-  return { ...job, relatedLogs: relatedLogs as InvestigationJob["relatedLogs"], codeEvidence, ...(openSnapshot && job.workspaceId ? { repositoryVersions } : {}) };
+  return { ...job, relatedLogs: relatedLogs as InvestigationJob["relatedLogs"], codeEvidence };
 }
 
 async function prepareBoundInvestigation(job: InvestigationJob, originId: string, sources: PrismaSlsDetectionStore, adapter: AliyunSlsAdapter, logs: unknown[], diagnostics: string[], openSnapshot?: OpenSnapshot) {

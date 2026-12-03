@@ -102,7 +102,7 @@ export class GroupWorkspaceService {
       const members = await this.prisma.$transaction(async (tx) => {
         const fenced = await tx.groupWorkspace.updateMany({
           where: { id: workspaceId, syncOwner: owner, syncExpiresAt: { gt: new Date() }, repositoryConfigManaged: false, repositoryConfigVersion: workspace.repositoryConfigVersion ?? 0 },
-          data: { syncExpiresAt: new Date(Date.now() + 300_000) },
+          data: { syncExpiresAt: new Date(Date.now() + 300_000), repositoryConfigVersion: { increment: 1 } },
         });
         if (!fenced.count) throw new Error("Workspace synchronization lease lost");
         const repositoryNode = tx.workspaceRepositoryGroup ? await tx.workspaceRepositoryGroup.upsert({ where: { workspaceId_externalGroupId: { workspaceId, externalGroupId: group.id } }, create: { workspaceId, externalGroupId: group.id, fullPath: group.fullPath }, update: { fullPath: group.fullPath } }) : null;

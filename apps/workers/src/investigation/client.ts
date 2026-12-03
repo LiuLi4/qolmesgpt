@@ -77,6 +77,7 @@ export class HttpHolmesClient implements HolmesClient {
   constructor(private readonly baseUrl: string, private readonly apiKey?: string, private readonly fetcher: typeof fetch = fetch) {}
 
   async investigate(job: InvestigationJob, signal?: AbortSignal): Promise<InvestigationResult> {
+    if (job.workspaceId && !job.originProjectId) throw new Error("HOLMES_WORKLOAD_IDENTIFICATION_REQUIRED");
     const url = new URL("/api/chat", this.baseUrl);
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (this.apiKey) headers["x-api-key"] = this.apiKey;

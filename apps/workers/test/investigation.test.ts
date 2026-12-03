@@ -165,3 +165,22 @@ test("source collection truncation propagates to stored and model-facing coverag
   const result = await client.investigate({ ...job, originProjectId: "reporter", evidenceIncomplete: true, repositoryVersions: [version] });
   assert.equal(result.evidence?.codeEvidenceIncomplete, true);
 });
+
+test("workspace identification parks an unresolved trigger before calling Holmes", async () => {
+  const workspaceJob = { ...job, workspaceId: "workspace", projectId: null, triggerSourceId: "shared", originProjectId: null };
+  const store = {
+    claim: async () => workspaceJob,
+    complete: async () => assert.fail("unresolved work cannot complete"),
+    fail: async () => assert.fail("parking is an ordinary outcome"),
+  };
+  const http = new HttpHolmesClient("https://holmes.example.test", undefined, async () => assert.fail("unidentified workspace job reached HTTP"));
+  await assert.rejects(http.investigate(workspaceJob), /HOLMES_WORKLOAD_IDENTIFICATION_REQUIRED/);
+  let parked = false;
+  await runInvestigationOnce(store, { investigate: async () => assert.fail("unresolved evidence reached the model") }, "owner", async (claimed, owner) => {
+    assert.equal(owner, "owner");
+    assert.equal(claimed.triggerSourceId, "shared");
+    parked = true;
+    return null;
+  });
+  assert.equal(parked, true);
+});

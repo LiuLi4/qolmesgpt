@@ -82,13 +82,17 @@ test("a Group Workspace enrolls every accessible descendant repository and prepa
   const workspace = { id: "workspace-1", groupId: "root-1", relativePath: "groups/workspace-1", status: "INITIALIZING" };
   const repositoryLinks = new Map<string, { workspaceId: string; projectId: string; active: boolean }>();
   const checkoutRecords = new Map<string, { id: string; relativePath: string; status: string }>();
+  let membershipVersion = 0;
   const fakePrisma = {
     $transaction: async (callback: (tx: unknown) => Promise<unknown>) => callback(fakePrisma),
     gitLabGroup: { upsert: async ({ create }: { create: { connectionId: string; externalGroupId: string; fullPath: string } }) => ({ id: create.externalGroupId === "root-1" ? "root-1" : create.externalGroupId, ...create }) },
     groupWorkspace: {
       upsert: async () => workspace,
       findFirst: async () => ({ ...workspace, group: { externalGroupId: "root-1", fullPath: "acme/platform", connectionId: "connection-1", connection: { instanceUrl: "http://git.example" } } }),
-      updateMany: async () => ({ count: 1 }),
+      updateMany: async ({ data }: { data: { repositoryConfigVersion?: { increment: number } } }) => {
+        membershipVersion += data.repositoryConfigVersion?.increment ?? 0;
+        return { count: 1 };
+      },
     },
     project: { upsert: async ({ create }: { create: { externalProjectId: string; pathWithNamespace: string } }) => ({ id: `project-${create.externalProjectId}`, ...create }) },
     workspaceRepository: {
@@ -115,6 +119,7 @@ test("a Group Workspace enrolls every accessible descendant repository and prepa
   await service.synchronize("user-1", workspace.id);
   assert.deepEqual(prepared.sort(), ["groups/workspace-1/repositories/project-11", "groups/workspace-1/repositories/project-12"].sort());
   assert.equal(repositoryLinks.size, 2);
+  assert.equal(membershipVersion, 1);
   assert.deepEqual([...checkoutRecords.values()].map((item) => item.status), ["INITIALIZING", "INITIALIZING"]);
 });
 

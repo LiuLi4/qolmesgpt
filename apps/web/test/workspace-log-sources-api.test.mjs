@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
 import { getWebRuntime } from "../dist/control-plane.js";
-import { connectionCredentials } from "../dist/repository-log-sources.js";
+import { connectionCredentials } from "../dist/workspace-log-sources.js";
 import { isolatedDatabase } from "../../control-plane/test/database-fixture.ts";
-import { RepositoryLogSources } from "@qolmesgpt/control-plane";
+import { WorkspaceLogSources } from "@qolmesgpt/control-plane";
 import { decryptSecret, encryptSecret } from "@qolmesgpt/security";
 
 test("SLS credentials come from one complete input, including its own session token", () => {
@@ -21,7 +21,7 @@ test("SLS credentials come from one complete input, including its own session to
   assert.deepEqual(connectionCredentials({}, { SLS_ACCESS_KEY_ID: "legacy-id", SLS_ACCESS_KEY_SECRET: "legacy-key" }), { accessKeyId: "legacy-id", accessKeySecret: "legacy-key" });
 });
 
-test("HTTP connection, directory and binding routes authenticate workspace access and return only public fields", { skip: !process.env.DATABASE_URL }, async t => {
+test("HTTP connection, directory and shared source routes authenticate workspace access and return only public fields", { skip: !process.env.DATABASE_URL }, async t => {
   const db = await isolatedDatabase(process.env.DATABASE_URL);
   const oldUrl = process.env.DATABASE_URL;
   process.env.DATABASE_URL = db.connectionString;
@@ -37,13 +37,11 @@ test("HTTP connection, directory and binding routes authenticate workspace acces
     getLogStore: async () => ({ logstoreName: "frontend" }),
     getLogs: async () => [{ message: "sample-private-value" }],
   };
-  runtime.repositorySources = new RepositoryLogSources(p, cipher, "v1", { create: () => fixture });
+  runtime.workspaceSources = new WorkspaceLogSources(p, cipher, "v1", { create: () => fixture });
   runtime.userId = user.id;
   const git = await p.gitLabConnection.create({ data: { userId: user.id, instanceUrl: "https://git.example", authType: "PAT", accessTokenCiphertext: "x", credentialKeyVersion: "v1" } });
   const group = await p.gitLabGroup.create({ data: { connectionId: git.id, externalGroupId: "g", fullPath: "g" } });
   const workspace = await p.groupWorkspace.create({ data: { groupId: group.id, relativePath: "g", status: "READY" } });
-  const repo = await p.project.create({ data: { connectionId: git.id, groupId: group.id, externalProjectId: "r", pathWithNamespace: "g/r", defaultBranch: "main", createdByUserId: user.id } });
-  await p.workspaceRepository.create({ data: { workspaceId: workspace.id, projectId: repo.id } });
   const { server } = await import("../dist/index.js");
   if (!server.listening) await once(server, "listening");
   t.after(async () => {
@@ -66,14 +64,21 @@ test("HTTP connection, directory and binding routes authenticate workspace acces
   assert.equal((await fetch(base + directory + "?offset=-1")).status, 400);
   assert.equal((await fetch(base + directory + "?limit=101")).status, 400);
   assert.equal((await (await fetch(base + directory)).json()).items[0].name, "frontend");
-  const bind = { projectId: repo.id, connectionId: conn.id, logstores: ["frontend"] };
-  assert.equal((await post("/log-source-bindings", { ...bind, projectId: {} })).status, 400);
-  assert.equal((await post("/log-source-bindings", bind)).status, 200);
+  const selection = { connectionId: conn.id, logstores: ["frontend"] };
+  assert.equal((await post("/log-sources", { ...selection, connectionId: {} })).status, 400);
+  const created = await post("/log-sources", selection);
+  assert.equal(created.status, 200);
+  const [source] = (await created.json()).sources;
+  assert.equal((await post(`/log-sources/${source.id}/enable`, {})).status, 200);
+  assert.equal((await post("/log-source-bindings", selection)).status, 404);
+  assert.equal((await post(`/log-sources/${source.id}/adopt`, {})).status, 404);
   const data = await (await fetch(base + "/log-sources")).json();
-  assert.equal(data.repositories[0].sources[0].status, "ENABLED");
+  assert.deepEqual(Object.keys(data).sort(), ["connections", "sources"]);
+  assert.equal(data.sources[0].status, "ENABLED");
+  assert.deepEqual((await (await fetch(base + directory)).json()).items, [{ name: "frontend", configured: true }]);
   assert.doesNotMatch(JSON.stringify(data), /test-secret|test-key|Ciphertext|sample-private/);
   runtime.userId = outsider.id;
   assert.equal((await fetch(base + "/log-sources")).status, 404);
   assert.equal((await fetch(base + directory)).status, 404);
-  assert.equal((await post("/log-source-bindings", { ...bind, userId: user.id })).status, 404);
+  assert.equal((await post("/log-sources", { ...selection, userId: user.id })).status, 404);
 });

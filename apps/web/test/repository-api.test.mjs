@@ -34,30 +34,56 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
  const repo = await runtime.prisma.project.findFirstOrThrow({where:{externalProjectId:'p',connectionId:connection.id}});
  const source = await runtime.prisma.dataSourceConnection.create({data:{
    workspaceId:workspace.id, type:'ALIYUN_SLS', configJson:{project:'logs', logstore:'api'},
-   credentialsCiphertext:'fixture', credentialKeyVersion:'v1'
+   streamKey:'logs/api', status:'ENABLED', credentialsCiphertext:'fixture', credentialKeyVersion:'v1'
  }});
- async function projectDetection(workspaceId) {
-   const response = await fetch(base+'/api/state'+(workspaceId ? '?workspaceId='+workspaceId : ''));
-   assert.equal(response.status,200);
-   return (await response.json()).projects.find(item=>item.id===repo.id).detection;
- }
- assert.equal(await projectDetection(),'未配置');
- await runtime.prisma.dataSourceConnection.update({where:{id:source.id},data:{boundProjectId:repo.id,streamKey:'logs/api'}});
- assert.equal(await projectDetection(),'SLS 已接入');
  const otherGroup=await db.prisma.gitLabGroup.create({data:{connectionId:connection.id,externalGroupId:'other',fullPath:'other'}});
  const otherWorkspace=await db.prisma.groupWorkspace.create({data:{groupId:otherGroup.id,relativePath:'other',status:'READY'}});
  await db.prisma.workspaceRepository.create({data:{workspaceId:otherWorkspace.id,projectId:repo.id,investigationBranch:'main'}});
- assert.equal(await projectDetection(workspace.id),'SLS 已接入');
- assert.equal(await projectDetection(otherWorkspace.id),'未配置');
+
+ async function state(id) {
+   const response=await fetch(base+'/api/state?workspaceId='+id);
+   assert.equal(response.status,200);
+   return response.json();
+ }
+ const firstState=await state(workspace.id);
+ assert.deepEqual(firstState.sources.map(item=>item.id),[source.id]);
+ assert.deepEqual((await state(otherWorkspace.id)).sources,[]);
+ assert.equal(firstState.sources[0].credentialsCiphertext,undefined);
+ assert.equal(firstState.projects.find(item=>item.id===repo.id).detection,undefined);
+
+ const now=new Date();
+ async function createTask(position,originProjectId,status) {
+   const event=await db.prisma.errorEvent.create({data:{dataSourceConnectionId:source.id,sourcePositionKey:position,
+     sourceTimestamp:now,logEvidenceJson:{msg:'error '+position},fingerprint:position,originProjectId}});
+   return db.prisma.investigationTask.create({data:{errorEventId:event.id,workspaceId:workspace.id,status,
+     investigationResultJson:status==='PENDING_IDENTIFICATION'?{identificationReason:'同名工作负载匹配多个仓库'}:{}}});
+ }
+ const pending=await createTask('pending',null,'PENDING_IDENTIFICATION');
+ const confirmed=await createTask('confirmed',repo.id,'INVESTIGATION_PENDING');
+ const tasks=(await state(workspace.id)).tasks;
+ assert.equal(tasks.length,2);
+ for(const [task,reportingRepository] of [[pending,null],[confirmed,{id:repo.id,pathWithNamespace:'group/api'}]]) {
+   const summary=tasks.find(item=>item.id===task.id);
+   const response=await fetch(base+'/api/tasks/'+task.id);
+   assert.equal(response.status,200);
+   for(const payload of [summary,await response.json()]) {
+     assert.deepEqual(payload.reportingRepository,reportingRepository);
+     assert.equal(payload.triggerSourceId,source.id);
+     assert.equal(payload.triggerSourceName,'api / logs');
+     assert.equal(payload.identificationReason,task.id===pending.id?'同名工作负载匹配多个仓库':null);
+   }
+ }
+ assert.equal(tasks.find(item=>item.id===pending.id).statusLabel,'待识别');
+ assert.deepEqual((await state(otherWorkspace.id)).tasks,[]);
+ assert.equal((await fetch(base+'/api/sls/verify',{method:'POST'})).status,404);
+
  await runtime.prisma.groupWorkspace.update({where:{id:workspace.id},data:{automationEnabled:true}});
- await runtime.prisma.dataSourceConnection.update({where:{id:source.id},data:{status:'ENABLED'}});
  const {PrismaSlsDetectionStore} = await import('@qolmesgpt/control-plane');
  const consumer = new PrismaSlsDetectionStore(db.prisma,{getKey:()=>Buffer.alloc(32)});
  assert.equal(await consumer.claim(source.id,'test','worker'),true);
  assert.equal((await put(workspace.id,{expectedVersion:1,nodes:[]})).status,200);
- assert.equal(await consumer.renew(source.id,'worker'),false);
- assert.equal(await projectDetection(),'未配置');
+ assert.equal(await consumer.renew(source.id,'worker'),true);
+ assert.deepEqual((await state(workspace.id)).sources.map(item=>item.id),[source.id]);
  assert.equal((await put(workspace.id,{...config,expectedVersion:2})).status,200);
- assert.equal(await projectDetection(),'SLS 已接入');
- assert.equal(await consumer.claim(source.id,'test','worker'),true);
+ assert.equal(await consumer.renew(source.id,'worker'),true);
 });

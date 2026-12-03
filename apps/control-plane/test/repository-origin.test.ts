@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { workloadIdentity } from "../dist/investigation/workload-origin.js";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { isolatedDatabase } from "./database-fixture.ts";
-import { PrismaSlsDetectionStore } from "../dist/detection/prisma.js";
+import { evidence, PrismaSlsDetectionStore } from "../dist/detection/prisma.js";
 import { PrismaInvestigationStore } from "../dist/investigation/prisma.js";
 import { packInvestigationEvidence, requestKey } from "../dist/investigation/evidence.js";
 import { prepareInvestigation } from "../dist/investigation/context.js";
@@ -10,7 +11,13 @@ import type { InvestigationJob } from "../dist/investigation/prisma.js";
 import type { AliyunSlsAdapter } from "../dist/integrations/sls/adapter.js";
 import { referencedProjects, repositoryAliases } from "../dist/investigation/repository-leads.js";
 
-test("binding preserves the historical anchor, separates symptoms by reporting repo and retains cross-service trace evidence", { skip: !process.env.DATABASE_URL }, async () => {
+test("bounded stored evidence retains the workload tags from a large SLS record", () => {
+  const tags = { "__tag__:_pod_name_": "orders-prod", "__tag__:_container_name_": "orders", "__tag__:_namespace_": "apps" };
+  const noise = Object.fromEntries(Array.from({length: 120}, (_, i) => ["imageDebug" + i, "x".repeat(120)]));
+  assert.equal(workloadIdentity(evidence({ ...noise, ...tags }, [])), workloadIdentity(tags));
+});
+
+test("a shared stream isolates unresolved workloads and reuses confirmed mappings while retaining cross-service traces", { skip: !process.env.DATABASE_URL }, async () => {
   const db = await isolatedDatabase(process.env.DATABASE_URL!);
   const p = db.prisma;
   try {
@@ -27,43 +34,40 @@ test("binding preserves the historical anchor, separates symptoms by reporting r
     };
     const front = await createRepo("frontend");
     const back = await createRepo("backend");
-    const a = await p.dataSourceConnection.create({ data: sourceData });
-    const b = await p.dataSourceConnection.create({ data: { ...sourceData, boundProjectId: back.id, boundAt: new Date(0), streamKey: "backend" } });
+    const source = await p.dataSourceConnection.create({ data: { ...sourceData, configJson: { project: "logs", logstore: "shared" }, streamKey: "logs/shared" } });
     const store = new PrismaSlsDetectionStore(p, { getKey: () => Buffer.alloc(32) });
-    const write = (source: string, traceId: string, pos: string, msg = "request failed", seconds = 1794818108) => store.persist({ id: source, ...scope }, [{ sourcePositionKey: pos, record: { __time__: seconds, level: 50, traceId, msg } }]);
-    assert.equal(await write(a.id, "historical", "old"), 1);
-    await p.dataSourceConnection.update({ where: { id: a.id }, data: { boundProjectId: front.id, boundAt: new Date(1794818107123), streamKey: "frontend" } });
-    assert.equal(await write(a.id, "historical", "old"), 0);
-    assert.equal(await write(a.id, "historical", "late-replay", "request failed", 1794818106), 0);
-    assert.equal(await write(a.id, "historical", "ambiguous-boundary", "request failed", 1794818107), 0);
-    assert.equal(await write(a.id, "cross", "first"), 1);
-    assert.equal(await write(b.id, "other", "second"), 1);
-    assert.equal(await write(b.id, "cross", "propagation", "backend failure"), 0);
-    assert.equal(await store.reconcilePending(), 0);
+    const tags = (container: string) => ({ namespace: "production", pod_name: container + "-fc8d99567-ab123", container_name: container });
+    const write = (container: string, traceId: string, pos: string, msg = "request failed") => store.persist({ id: source.id, ...scope }, [{ sourcePositionKey: pos, record: { ...tags(container), __time__: 1794818108, level: 50, traceId, msg } }]);
+    assert.equal(await write("unknown-a", "one", "old"), 1);
+    assert.equal(await write("unknown-b", "one", "other"), 1);
+    assert.equal(await write("unknown-a", "one", "old"), 0);
+    for (const [container, projectId] of [["frontend", front.id], ["backend", back.id]]) {
+      await p.workloadRepositoryMap.create({ data: { workspaceId: workspace.id, sourceId: source.id, workloadKey: workloadIdentity(tags(container))!, projectId, branch: "stable", repositoryConfigVersion: workspace.repositoryConfigVersion, evidence: {} } });
+    }
+    assert.equal(await write("frontend", "cross", "first"), 1);
+    assert.equal(await write("backend", "other", "second"), 1);
+    assert.equal(await write("backend", "cross", "propagation", "backend failure"), 0);
+    const retired = await p.dataSourceConnection.create({ data: { ...sourceData, configJson: { project: "logs", logstore: "shared" }, status: "PAUSED" } });
+    await p.errorEvent.create({ data: { dataSourceConnectionId: retired.id, sourcePositionKey: "historic", logEvidenceJson: {}, fingerprint: "historic", sourceTimestamp: new Date() } });
+    assert.equal(await write("frontend", "new-trace", "historic"), 0);
+    const retiredProject = await p.dataSourceConnection.create({ data: { ...sourceData, workspaceId: null, projectId: front.id, configJson: { project: "logs", logstore: "shared" }, status: "PAUSED" } });
+    await p.errorEvent.create({ data: { dataSourceConnectionId: retiredProject.id, sourcePositionKey: "project-historic", logEvidenceJson: {}, fingerprint: "old", sourceTimestamp: new Date() } });
+    assert.equal(await write("frontend", "replayed", "project-historic"), 0);
+    for (const pos of ["historic", "project-historic"]) {
+      assert.equal(await p.errorEvent.count({ where: { sourcePositionKey: pos } }), 1);
+    }
+    for (const sourcePositionKey of ["no-id-a","no-id-b"]) {
+      assert.equal(await store.persist({ id: source.id, ...scope }, [{ sourcePositionKey, record: { __time__: 1794818108, level: 50, msg: "common error", requestId: "reused" } }]), 1);
+    }
     const tasks = await p.investigationTask.findMany({ include: { errorEvent: true, events: true } });
-    assert.equal(tasks.length, 3);
-    const old = tasks.find((task) => task.errorEvent.sourcePositionKey === "old")!;
-    assert.equal(old.events.length, 3);
-    assert.ok(old.events.every((event) => event.originProjectId === null));
+    assert.equal(tasks.length, 6);
     const reporting = tasks.find((t) => t.errorEvent.originProjectId === front.id)!;
-    assert.equal(reporting.errorEvent.dataSourceConnectionId, a.id);
     assert.deepEqual(new Set(reporting.events.map((e) => e.originProjectId)), new Set([front.id, back.id]));
-    assert.equal(tasks.find((t) => t.errorEvent.sourcePositionKey === "old")?.errorEvent.originProjectId, null);
     await p.outboxMessage.updateMany({ data: { availableAt: new Date(Date.now() + 100_000) } });
     await p.outboxMessage.updateMany({ where: { aggregateId: reporting.id }, data: { availableAt: new Date(0) } });
     const claimed = await new PrismaInvestigationStore(p).claim("test");
     assert.equal(claimed?.originProjectId, front.id);
-    assert.equal(claimed?.triggerSourceId, a.id);
-    const sameLocal = (sourceId: string, msg: string) => store.persist({ id: sourceId, ...scope }, [{ sourcePositionKey: "local-" + msg, record: { level: 50, __time__: 1794818108, service: "api", requestId: "common", msg } }]);
-    assert.equal(await sameLocal(a.id, "local front exception"), 1);
-    assert.equal(await sameLocal(b.id, "local back exception"), 1);
-    const sameRepo = await p.dataSourceConnection.create({ data: { ...sourceData, boundProjectId: front.id, boundAt: new Date(1794818108000), streamKey: "front-secondary" } });
-    assert.equal(await sameLocal(sameRepo.id, "local related exception"), 0);
-    for (const [id, service] of [[a.id, "web"], [b.id, "api"]]) {
-      const created = await store.persist({ id, ...scope }, [{ sourcePositionKey: "dash-trace", record: { level: 50, __time__: 1794818108, traceId: "-", service, requestId: service + "-local", msg: service + " sentinel test" } }]);
-      assert.equal(created, 1);
-    }
-    assert.ok(claimed?.relatedLogs.some((entry) => entry && typeof entry === "object" && "originProjectId" in entry && entry.originProjectId === back.id));
+    assert.equal(claimed?.triggerSourceId, source.id);
   } finally { await db.close(); }
 });
 
@@ -75,8 +79,8 @@ const empty = { listEnabled: async () => [] } as unknown as PrismaSlsDetectionSt
 
 test("selected reporting branch is searched first, then static dependency and matching trace lead into saved repositories", async () => {
   const order: string[] = [];
-  const sources = { listEnabled: async () => [{ id: "src", workspaceId: "ws", boundProjectId: "shipping", boundAt: new Date(0), accessKeySecret: "secret", accessKeyId: "key" }, { id: "other-workspace", workspaceId: "other" }] } as unknown as PrismaSlsDetectionStore;
-  const adapter = { search: async (source: { id: string }) => { assert.equal(source.id, "src"); order.push("logs"); return { status: "passed", records: [{ traceId: "shared", __time__: 1796169600, level: 50, msg: "DELIVERY_FAILED" }, { traceId: "different", upstream: "unrelated" }] }; } } as unknown as AliyunSlsAdapter;
+  const sources = { cachedOrigin: async (_ws: string, _source: string, rec: { container_name: string }) => rec.container_name || null, listEnabled: async () => [{ id: "src", workspaceId: "ws", mappedProjectIds: ["shipping"], accessKeySecret: "secret", accessKeyId: "key" }, { id: "other-workspace", workspaceId: "other" }] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async (source: { id: string }) => { assert.equal(source.id, "src"); order.push("logs"); return { status: "passed", records: [{ traceId: "shared", __time__: 1796169600, level: 50, namespace: "production", pod_name: "shipping", container_name: "shipping", msg: "DELIVERY_FAILED" }, { traceId: "different", upstream: "unrelated" }] }; } } as unknown as AliyunSlsAdapter;
   const answer = await prepareInvestigation(base, sources, "/missing", adapter, async (repo) => {
     order.push(repo.id);
     assert.equal(repo.branch, "selected");
@@ -109,8 +113,8 @@ test("repository references reject colliding short names and substring matches",
 test("a diagnostic discovered in the reporting logstore is checked against the original snapshot without a second fetch", async () => {
   let opened = 0;
   let closed = false;
-  const sources = { listEnabled: async () => [{ id: "entry-source", workspaceId: "ws", boundProjectId: "entry", boundAt: new Date(0), accessKeyId: "id", accessKeySecret: "key" }] } as unknown as PrismaSlsDetectionStore;
-  const adapter = { search: async () => ({ status: "passed", records: [{ traceId: "shared", __time__: 1796169600, level: 50, msg: "Rejected settlement" }] }) } as unknown as AliyunSlsAdapter;
+  const sources = { cachedOrigin: async (_ws: string, _source: string, rec: { container_name: string }) => rec.container_name || null, listEnabled: async () => [{ id: "entry-source", workspaceId: "ws", mappedProjectIds: ["entry"], accessKeyId: "id", accessKeySecret: "key" }] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async () => ({ status: "passed", records: [{ traceId: "shared", __time__: 1796169600, level: 50, namespace: "production", pod_name: "entry", container_name: "entry", msg: "Rejected settlement" }] }) } as unknown as AliyunSlsAdapter;
   const prepared = await prepareInvestigation(base, sources, "/missing", adapter, async (repo) => {
     opened++;
     return { version: { projectId: repo.id, projectPath: repo.projectPath, branch: "selected", commitSha: "1".repeat(40), readAt: new Date().toISOString(), status: "READ" }, close: async () => { closed = true; }, search: async (terms) => {
@@ -124,8 +128,8 @@ test("a diagnostic discovered in the reporting logstore is checked against the o
 });
 
 const at = 1796169600;
-function enabledSource(id: string, project: string, boundAt = new Date(0)) {
-  return { id, workspaceId: "ws", projectId: null, boundProjectId: project, boundAt, accessKeyId: "key", accessKeySecret: "secret" };
+function enabledSource(id: string, project: string) {
+  return { id, workspaceId: "ws", projectId: null, mappedProjectIds: [project], accessKeyId: "key", accessKeySecret: "secret" };
 }
 function fixedSnapshot(project: { id: string; projectPath: string }) {
   return { version: { projectId: project.id, projectPath: project.projectPath, branch: "selected", commitSha: "1".repeat(40), readAt: new Date().toISOString(), status: "READ" as const },
@@ -134,11 +138,11 @@ function fixedSnapshot(project: { id: string; projectPath: string }) {
 
 test("same local request ID and service name cannot cross reporting repos, but same-repo streams and distributed traces correlate", async () => {
   const candidates = [enabledSource("entry-2", "entry"), enabledSource("shipping-source", "shipping")];
-  const sources = { listEnabled: async () => candidates } as unknown as PrismaSlsDetectionStore;
+  const sources = { cachedOrigin: async (_ws: string, _source: string, rec: { container_name: string }) => rec.container_name || null, listEnabled: async () => candidates } as unknown as PrismaSlsDetectionStore;
   for (const distributed of [false, true]) {
     const correlation = distributed ? { traceId: "shared" } : { requestId: "common" };
     const example = { eventId: "anchor", originProjectId: "entry", sourceId: "entry-source", ...correlation, timestamp: new Date(at * 1000).toISOString(), log: { service: "api", level: 50, msg: "Pool exhausted" } };
-    const adapter = { search: async () => ({ status: "passed", records: [{ ...correlation, __time__: at, level: 50, service: "api", msg: "Pool exhausted" }] }) } as unknown as AliyunSlsAdapter;
+    const adapter = { search: async (src) => ({ status: "passed", records: [{ namespace: "production", pod_name: "workload", container_name: src.mappedProjectIds[0], ...correlation, __time__: at, level: 50, service: "api", msg: "Pool exhausted" }] }) } as unknown as AliyunSlsAdapter;
     const ans = await prepareInvestigation({ ...base, relatedLogs: [example] }, sources, "/missing", adapter, async (r) => fixedSnapshot(r));
     const context = ans.relatedLogs.filter((r) => r && typeof r === "object" && "sourceId" in r).map((r) => r.sourceId);
     assert.ok(context.includes("entry-2"));
@@ -147,20 +151,20 @@ test("same local request ID and service name cannot cross reporting repos, but s
   }
 });
 
-test("raw SLS replay attributes only records with timestamps at or after effective binding", async () => {
-  const sources = { listEnabled: async () => [enabledSource("shipping-source", "shipping", new Date(at * 1000 + 150))] } as unknown as PrismaSlsDetectionStore;
-  const adapter = { search: async () => ({ status: "passed", records: [at - 1, at, at + 1, null].map((time) => ({ __time__: time, traceId: "shared", msg: "failure " + time })) }) } as unknown as AliyunSlsAdapter;
+test("raw SLS replay attributes each event by workload on a shared stream", async () => {
+  const sources = { cachedOrigin: async (_ws: string, _source: string, rec: { container_name: string }) => rec.container_name || null, listEnabled: async () => [enabledSource("shipping-source", "shipping")] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async () => ({ status: "passed", records: ["", "entry", "shipping", ""].map((container) => ({ namespace: "production", pod_name: "service", container_name: container, __time__: at, traceId: "shared", msg: "failure " + container })) }) } as unknown as AliyunSlsAdapter;
   const ans = await prepareInvestigation(base, sources, "/missing", adapter, async (r) => fixedSnapshot(r));
-  assert.deepEqual(ans.relatedLogs.filter((r) => r?.sourceId === "shipping-source").map((r) => r.originProjectId), [null, null, "shipping", null]);
+  assert.deepEqual(ans.relatedLogs.filter((r) => r?.sourceId === "shipping-source").map((r) => r.originProjectId), [null, "entry", "shipping", null]);
 });
 
 test("explicit and dynamically discovered upstream repositories get SLS slots ahead of unrelated sources", async () => {
   const extras = Array.from({ length: 18 }, (_, n) => enabledSource("other-" + n, "other-" + n));
   const all = [enabledSource("entry-source", "entry"), ...extras, ...["processor", "shipping", "billing"].map((id) => enabledSource(id, id))];
   const preferences: string[][] = [];
-  const sources = { listEnabled: async (_id, scope, preferred: string[]) => {
+  const sources = { cachedOrigin: async (_ws: string, _source: string, rec: { container_name: string }) => rec.container_name || null, listEnabled: async (_id, scope, preferred: string[]) => {
     preferences.push([...preferred]);
-    return all.filter((s) => !scope.excludeSourceIds.includes(s.id)).sort((a,b) => Number(preferred.includes(b.boundProjectId)) - Number(preferred.includes(a.boundProjectId))).slice(0,11);
+    return all.filter((s) => !scope.excludeSourceIds.includes(s.id)).sort((a,b) => Number(preferred.includes(b.mappedProjectIds[0])) - Number(preferred.includes(a.mappedProjectIds[0]))).slice(0,11);
   } } as unknown as PrismaSlsDetectionStore;
   const queried: string[] = [];
   const adapter = { search: async (s) => { queried.push(s.id); return { status: "passed", records: s.id === "processor" ? [{ traceId: "shared", __time__: at, peer: {service: "shipping"} }] : [] }; } } as unknown as AliyunSlsAdapter;
@@ -218,11 +222,11 @@ test("partial or failed reference scans preserve direct diagnostic checks on the
 
 test("invalid trace IDs use the reporting service's validated local request ID across anchor, stored events, replay and packed evidence", async () => {
   const zero = "0".repeat(32);
-  const entry = { traceId: zero, requestId: "unique-A", service: "web", msg: "caller failure" };
+  const entry = { namespace: "production", pod_name: "entry", container_name: "entry", traceId: zero, requestId: "unique-A", service: "web", msg: "caller failure" };
   const stored = { ...base.relatedLogs[0], traceId: null, requestId: "unique-A", correlationKey: "request:web:unique-A", log: entry };
   const unrelated = { ...stored, originProjectId: "shipping", sourceId: "foreign", eventId: "foreign-event", requestId: "other-B", log: { ...entry, requestId: "other-B", upstream: "processor" } };
   const queries: string[] = [];
-  const sources = { listEnabled: async () => [enabledSource("entry-source", "entry"), enabledSource("foreign", "shipping")] } as unknown as PrismaSlsDetectionStore;
+  const sources = { cachedOrigin: async (_ws: string, _source: string, rec: { container_name: string }) => rec.container_name || null, listEnabled: async () => [enabledSource("entry-source", "entry"), enabledSource("foreign", "shipping")] } as unknown as PrismaSlsDetectionStore;
   const adapter = { search: async (src, query) => {
     queries.push(src.id + query);
     return { status: "passed", records: [entry, { ...entry, requestId: "other-B", upstream: "processor" }, { ...entry, service: "unrelated-cron", upstream: "processor" }].map((record) => ({ ...record, __time__: at })) };
@@ -242,10 +246,10 @@ test("invalid trace IDs use the reporting service's validated local request ID a
 
 test("a diagnostic in a ninth reporting repository stream gets checked on the original SHA ahead of unrelated logstores", async () => {
   const order: string[] = [];
-  const sources = { listEnabled: async () => [enabledSource("entry-source", "entry"), ...Array.from({ length: 7 }, (_, i) => enabledSource("noise-" + i, "unrelated")), enabledSource("ninth", "entry")] } as unknown as PrismaSlsDetectionStore;
+  const sources = { cachedOrigin: async (_ws: string, _source: string, rec: { container_name: string }) => rec.container_name || null, listEnabled: async () => [enabledSource("entry-source", "entry"), ...Array.from({ length: 7 }, (_, i) => enabledSource("noise-" + i, "unrelated")), enabledSource("ninth", "entry")] } as unknown as PrismaSlsDetectionStore;
   const adapter = { search: async (s) => {
     order.push(s.id);
-    return { status: "passed", records: s.id === "ninth" ? [{ __time__: at, traceId: "shared", level: 50, msg: "Settlement shortfall" }] : [] };
+    return { status: "passed", records: s.id === "ninth" ? [{ __time__: at, traceId: "shared", level: 50, namespace: "production", pod_name: "entry", container_name: "entry", msg: "Settlement shortfall" }] : [] };
   } } as unknown as AliyunSlsAdapter;
   const ans = await prepareInvestigation(base, sources, "/missing", adapter, async (r) => ({ ...fixedSnapshot(r), search: async (terms) => terms.includes("Settlement shortfall") ? ["settle.ts:2"] : [] }));
   assert.deepEqual(order.slice(0, 2), ["entry-source", "ninth"]);
@@ -256,8 +260,8 @@ test("a diagnostic in a ninth reporting repository stream gets checked on the or
 
 test("diagnostics arriving after the immutable snapshot closes mark both the result and repository coverage as partial", async () => {
   let closed = false;
-  const sources = { listEnabled: async () => closed ? [enabledSource("late", "entry")] : [enabledSource("entry-source", "entry")] } as unknown as PrismaSlsDetectionStore;
-  const adapter = { search: async (s) => ({ status: "passed", records: s.id === "late" ? [{ __time__: at, traceId: "shared", level: 50, msg: "Delayed exception" }] : [] }) } as unknown as AliyunSlsAdapter;
+  const sources = { cachedOrigin: async (_ws: string, _source: string, rec: { container_name: string }) => rec.container_name || null, listEnabled: async () => closed ? [enabledSource("late", "entry")] : [enabledSource("entry-source", "entry")] } as unknown as PrismaSlsDetectionStore;
+  const adapter = { search: async (s) => ({ status: "passed", records: s.id === "late" ? [{ __time__: at, traceId: "shared", level: 50, namespace: "production", pod_name: "entry", container_name: "entry", msg: "Delayed exception" }] : [] }) } as unknown as AliyunSlsAdapter;
   const ans = await prepareInvestigation(base, sources, "/missing", adapter, async (r) => ({ ...fixedSnapshot(r), close: async () => { closed = true; } }));
   assert.equal(ans.evidenceIncomplete, true);
   assert.equal(ans.repositoryVersions?.[0]?.errorCode, "REPOSITORY_LATE_DIAGNOSTIC");

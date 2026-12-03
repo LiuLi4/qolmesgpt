@@ -29,13 +29,13 @@ test("request grouping, fingerprint windows, concurrency, approvals and investig
     const connection = await p.gitLabConnection.create({ data: { userId: user.id, instanceUrl: "https://example.test", authType: "PAT", accessTokenCiphertext: "test", credentialKeyVersion: "v1" } });
     const group = await p.gitLabGroup.create({ data: { connectionId: connection.id, externalGroupId: "1", fullPath: "group" } });
     const workspace = await p.groupWorkspace.create({ data: { groupId: group.id, relativePath: "group", status: "READY" } });
-    const data = { workspaceId: workspace.id, type: "ALIYUN_SLS" as const, status: "ENABLED" as const, configJson: {}, credentialsCiphertext: "test", credentialKeyVersion: "v1" };
+    const data = { workspaceId: workspace.id, type: "ALIYUN_SLS" as const, status: "ENABLED" as const, streamKey: "logs/first", configJson: { project: "logs", logstore: "first" }, credentialsCiphertext: "test", credentialKeyVersion: "v1" };
     const s1 = await p.dataSourceConnection.create({ data });
-    const s2 = await p.dataSourceConnection.create({ data });
+    const s2 = await p.dataSourceConnection.create({ data: { ...data, streamKey: "logs/second", configJson: { project: "logs", logstore: "second" } } });
     const store = new PrismaSlsDetectionStore(p, { getKey: () => Buffer.alloc(32) });
     const source = { id: s1.id, workspaceId: workspace.id, projectId: null };
     const time = 1794818108;
-    const log = (pos: string, traceId: string, msg: string, offset = 0) => ({ sourcePositionKey: pos, record: { __time__: time + offset, level: 50, traceId, msg } });
+    const log = (pos: string, traceId: string, msg: string, offset = 0) => ({ sourcePositionKey: pos, record: { namespace: "production", pod_name: "orders", container_name: "api", __time__: time + offset, level: 50, traceId, msg } });
     assert.equal(await store.persist(source, [log("a", "trace1", "database failed 123")]), 1);
     // Different message in same trace, across a different datasource, still one request.
     assert.equal(await store.persist({ ...source, id: s2.id }, [log("b", "trace1", "request completed", 1)]), 0);
@@ -97,11 +97,11 @@ test("unresolved fingerprints persist across time gaps and historical unapproved
     const connection = await p.gitLabConnection.create({ data: { userId: user.id, instanceUrl: "https://example.test", authType: "PAT", accessTokenCiphertext: "test", credentialKeyVersion: "v1" } });
     const group = await p.gitLabGroup.create({ data: { connectionId: connection.id, externalGroupId: "1", fullPath: "group" } });
     const workspace = await p.groupWorkspace.create({ data: { groupId: group.id, relativePath: "group", status: "READY" } });
-    const source = await p.dataSourceConnection.create({ data: { workspaceId: workspace.id, type: "ALIYUN_SLS", status: "ENABLED", configJson: {}, credentialsCiphertext: "test", credentialKeyVersion: "v1" } });
+    const source = await p.dataSourceConnection.create({ data: { workspaceId: workspace.id, type: "ALIYUN_SLS", status: "ENABLED", streamKey: "logs/first", configJson: { project: "logs", logstore: "first" }, credentialsCiphertext: "test", credentialKeyVersion: "v1" } });
     const store = new PrismaSlsDetectionStore(p, { getKey: () => Buffer.alloc(32) });
     const scope = { id: source.id, workspaceId: workspace.id, projectId: null };
     const time = 1795508547;
-    const log = (position: string, offset: number, status = "502") => ({ sourcePositionKey: position, record: { __time__: time + offset, service: "ec-saas", component: "domain", level: 50, method: "POST", status, msg: "request completed", traceId: position } });
+    const log = (position: string, offset: number, status = "502") => ({ sourcePositionKey: position, record: { namespace: "production", pod_name: "orders", container_name: "api", __time__: time + offset, service: "ec-saas", component: "domain", level: 50, method: "POST", status, msg: "request completed", traceId: position } });
     await store.persist(scope, [log("first-request", 0)]);
     const original = await p.investigationTask.findFirstOrThrow();
     await p.investigationTask.update({ where: { id: original.id }, data: { status: "AWAITING_APPROVAL", analyzedVersion: 1, investigationResultJson: { summary: "previous evidence" } } });
@@ -138,12 +138,12 @@ test("context collection filters exact request IDs, redacts secrets and reads on
     await writeFile(join(repo, "handler.ts"), 'export const domain = "connection timeout";\n');
     await writeFile(join(repo, "secret.ts"), 'const domain = "private token";\n');
     execFileSync("git", ["add", "."], { cwd: repo });
-    const source = { id: "s", workspaceId: "w", endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "p", logstore: "l", accessKeyId: "credential-id", accessKeySecret: "credential-secret" };
+    const source = { id: "s", workspaceId: null, projectId: "r", endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "p", logstore: "l", accessKeyId: "credential-id", accessKeySecret: "credential-secret" };
     const adapter = new AliyunSlsAdapter({ create: () => ({ getProject: async () => ({}), getLogStore: async () => ({}), getLogs: async () => [
       { __time__: 1794818108, content: '{"traceId":"abc","msg":"causal exception password=customer-secret credential-secret"}' },
       { __time__: 1794818108, traceId: "unrelated", msg: "unrelated" },
     ] }) });
-    const job = { outboxId: "o", taskId: "t", projectId: null, workspaceId: "w", errorEventId: "e", errorEvidence: { component: "domain" }, relatedLogs: [{ timestamp: "2026-11-16T08:35:08Z", correlationKey: "trace:abc", traceId: "abc" }], evidenceVersion: 1, projectPath: "group", workspacePath: "repo", attempts: 1, repositories: [{ id: "r", projectPath: "group/repo", workspacePath: "repo" }] };
+    const job = { outboxId: "o", taskId: "t", workspaceId: null, projectId: "r", errorEventId: "e", errorEvidence: { component: "domain" }, relatedLogs: [{ timestamp: "2026-11-16T08:35:08Z", correlationKey: "trace:abc", traceId: "abc" }], evidenceVersion: 1, projectPath: "group", workspacePath: "repo", attempts: 1, repositories: [{ id: "r", projectPath: "group/repo", workspacePath: "repo" }] };
     const prepared = await prepareInvestigation(job, { listEnabled: async () => [source] } as unknown as PrismaSlsDetectionStore, root, adapter);
     const output = JSON.stringify(prepared);
     assert.match(output, /causal exception/);
@@ -203,18 +203,18 @@ test("investigation snapshots cover all task statistics and retain older causal 
 
 test("context searches a diagnostic request before unrelated recent completion requests", async () => {
   const queries: string[] = [];
-  const source = { id: "s", workspaceId: "w", endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "p", logstore: "l", accessKeyId: "id", accessKeySecret: "secret" };
+  const source = { id: "s", workspaceId: null, projectId: "r", endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "p", logstore: "l", accessKeyId: "id", accessKeySecret: "secret" };
   const adapter = new AliyunSlsAdapter({ create: () => ({ getProject: async () => ({}), getLogStore: async () => ({}), getLogs: async (_project: string, _store: string, _from: Date, _to: Date, params: { query: string }) => { queries.push(params.query); return []; } }) });
   const rows = Array.from({ length: 12 }, (_, i) => ({ timestamp: "2026-11-24T10:00:00Z", correlationKey: `trace:completion-${i}`, traceId: `completion-${i}`, log: { msg: "request completed", status: 502 } }));
   rows.push({ timestamp: "2026-11-24T09:00:00Z", correlationKey: "trace:causal", traceId: "causal", log: { msg: "finance user-auth 上游异常", status: 503 } });
-  const job = { outboxId: "o", taskId: "t", projectId: null, workspaceId: "w", errorEventId: "e", errorEvidence: {}, relatedLogs: rows, evidenceVersion: 1, projectPath: "g", workspacePath: null, attempts: 1 };
+  const job = { outboxId: "o", taskId: "t", workspaceId: null, projectId: "r", errorEventId: "e", errorEvidence: {}, relatedLogs: rows, evidenceVersion: 1, projectPath: "g", workspacePath: null, attempts: 1 };
   await prepareInvestigation(job, { listEnabled: async () => [source] } as unknown as PrismaSlsDetectionStore, "/missing-checkout", adapter);
   assert.match(queries[0]!, /causal/);
   assert.equal(queries.length, 6);
 });
 
 test("investigation snapshots disclose a failed repository while preserving successful actual SHA metadata", async () => {
-  const job = { outboxId: "o", taskId: "t", projectId: null, workspaceId: "w", errorEventId: "e", errorEvidence: { msg: "failed C0001" }, relatedLogs: [], evidenceVersion: 1, projectPath: "group", workspacePath: null, attempts: 1, repositories: [{ id: "ok", projectPath: "one/api", branch: "dev", workspacePath: null }, { id: "bad", projectPath: "two/api", branch: "staging", workspacePath: null }] };
+  const job = { outboxId: "o", taskId: "t", projectId: null, workspaceId: "w", errorEventId: "e", originProjectId: "ok", errorEvidence: { msg: "failed C0001", upstream: "two/api" }, relatedLogs: [], evidenceVersion: 1, projectPath: "group", workspacePath: null, attempts: 1, repositories: [{ id: "ok", projectPath: "one/api", branch: "dev", workspacePath: null }, { id: "bad", projectPath: "two/api", branch: "staging", workspacePath: null }] };
   const prepared = await prepareInvestigation(job, { listEnabled: async () => [] } as unknown as PrismaSlsDetectionStore, "/missing", undefined, async (repo) => {
     if(repo.id === "bad")throw new Error("credential-like-private-error");
     return { version: { projectId: repo.id, projectPath: repo.projectPath, branch: repo.branch!, commitSha: "a".repeat(40), readAt: new Date().toISOString(), status: "READ" }, search: async () => ["handler.ts:1"], close: async () => {} };
@@ -229,9 +229,11 @@ test("investigation snapshots disclose a failed repository while preserving succ
 
 test("repository evidence preserves only safe classified failures and never upstream messages", async () => {
   const codes = ["REPOSITORY_ACCESS_UNAVAILABLE", "REPOSITORY_API_TIMEOUT", "REPOSITORY_IDENTITY_CHANGED", "token=private-provider-response"];
-  const job = { outboxId: "o", taskId: "t", projectId: null, workspaceId: "w", errorEventId: "e", errorEvidence: {}, relatedLogs: [], evidenceVersion: 1, projectPath: "g", workspacePath: null, attempts: 1, repositories: codes.map((code, index) => ({ id: String(index), projectPath: `g/p${index}`, branch: "dev", workspacePath: null })) };
-  const prepared = await prepareInvestigation(job, { listEnabled: async () => [] } as unknown as PrismaSlsDetectionStore, "/missing", undefined, async (repo) => { throw new Error(codes[Number(repo.id)]); });
-  assert.deepEqual(prepared.repositoryVersions?.map(v => v.errorCode), [...codes.slice(0, 3), "REPOSITORY_READ_FAILED"]);
-  assert.ok(prepared.repositoryVersions?.every(v => v.commitSha === null && v.status === "FAILED"));
-  assert.doesNotMatch(JSON.stringify(prepared), /private-provider-response/);
+  const job = { outboxId: "o", taskId: "t", projectId: null, workspaceId: "w", errorEventId: "e", originProjectId: "0", errorEvidence: { upstream: ["g/p1","g/p2","g/p3"] }, relatedLogs: [], evidenceVersion: 1, projectPath: "g", workspacePath: null, attempts: 1, repositories: codes.map((code, index) => ({ id: String(index), projectPath: `g/p${index}`, branch: "dev", workspacePath: null })) };
+  for (const [index, code] of codes.entries()) {
+    const prepared = await prepareInvestigation({ ...job, originProjectId: String(index) }, { listEnabled: async () => [] } as unknown as PrismaSlsDetectionStore, "/missing", undefined, async () => { throw new Error(code); });
+    assert.equal(prepared.repositoryVersions?.[0]?.errorCode, index < 3 ? code : "REPOSITORY_READ_FAILED");
+    assert.ok(prepared.repositoryVersions?.every(v => v.commitSha === null && v.status === "FAILED"));
+    assert.doesNotMatch(JSON.stringify(prepared), /private-provider-response/);
+  }
 });

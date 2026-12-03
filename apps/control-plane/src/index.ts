@@ -19,12 +19,10 @@ export { PrismaWorkspaceLeaseManager } from "./approvals/workspace-lease.js";
 export { createRepairRuntime } from "./approvals/runtime.js";
 export { PrismaClient } from "./generated/prisma/client.js";
 export { PrismaPg } from "@prisma/adapter-pg";
-export { PrismaSlsDataSourceWriter, PrismaSlsVerificationStore } from "./integrations/sls/prisma.js";
 export { PrismaGitLabConnectionStore, PrismaOAuthStateStore } from "./integrations/gitlab/prisma.js";
 export { GitLabService } from "./integrations/gitlab/service.js";
 export { FetchGitLabOAuthClient } from "./integrations/gitlab/oauth.js";
 export { gitBeakerApiFactory } from "./integrations/gitlab/gitbeaker.js";
-export { DataSourceRoutes } from "./routes/data-sources.js";
 
 export { GitRepositoryCheckout, GroupWorkspaceService } from "./workspace/group.js";
 
@@ -37,5 +35,5 @@ export { WorkspaceRepositoryService } from "./workspace/repositories.js";
 
 export type { RepositoryVersion } from "./investigation/repositories.js";
 
-export { RepositoryLogSources, slsCredentials } from "./integrations/sls/repository-sources.js";
+export { WorkspaceLogSources, slsCredentials } from "./integrations/sls/workspace-sources.js";
 export { SlsRequestError } from "./integrations/sls/scope.js";

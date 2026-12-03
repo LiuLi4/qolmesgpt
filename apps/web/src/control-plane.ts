@@ -1,7 +1,6 @@
 import {
   ApprovalRoutes,
-  DataSourceRoutes,
-  RepositoryLogSources,
+  WorkspaceLogSources,
   FetchGitLabOAuthClient,
   GitLabService,
   GroupWorkspaceService,
@@ -10,9 +9,7 @@ import {
   PrismaGitLabConnectionStore,
   PrismaOAuthStateStore,
   PrismaPg,
-  PrismaSlsDataSourceWriter,
   PrismaSlsDetectionStore,
-  PrismaSlsVerificationStore,
   gitBeakerApiFactory,
 } from "@qolmesgpt/control-plane";
 import { decryptSecret, encryptSecret, loadCredentialKey } from "@qolmesgpt/security";
@@ -21,8 +18,7 @@ import { join } from "node:path";
 export interface WebRuntime {
   readonly prisma: InstanceType<typeof PrismaClient>;
   readonly userId: string;
-  readonly sls: DataSourceRoutes;
-  readonly repositorySources: RepositoryLogSources;
+  readonly workspaceSources: WorkspaceLogSources;
   readonly detection: PrismaSlsDetectionStore;
   readonly gitlab: GitLabService;
   readonly workspaces: GroupWorkspaceService;
@@ -45,7 +41,8 @@ async function createRuntime(): Promise<WebRuntime> {
     encrypt: (value: string) => encryptSecret(value, keyVersion, keys),
     decrypt: (value: string) => decryptSecret(JSON.parse(value), keys),
   };
-  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+  const schema = new URL(connectionString).searchParams.get("schema") ?? undefined;
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }, { schema }) });
   const subject = process.env.QOLMESGPT_WEB_AUTH_SUBJECT ?? "local-web-user";
   const user = await prisma.user.upsert({ where: { authSubject: subject }, create: { authSubject: subject }, update: {} });
   const gitlab = new GitLabService({
@@ -63,13 +60,8 @@ async function createRuntime(): Promise<WebRuntime> {
     keyVersion,
   });
   const workspaces = new GroupWorkspaceService(prisma, gitlab, process.env.QOLMESGPT_WORKSPACE_ROOT ?? join(process.cwd(), ".qolmesgpt-workspaces"));
-  const sls = new DataSourceRoutes(
-    new PrismaSlsDataSourceWriter(prisma, cipher, keyVersion),
-    undefined,
-    new PrismaSlsVerificationStore(prisma, cipher),
-  );
   const approvals = new ApprovalRoutes(new PrismaApprovalStore(prisma), gitlab);
-  return { prisma, userId: user.id, sls, repositorySources: new RepositoryLogSources(prisma, cipher, keyVersion), detection: new PrismaSlsDetectionStore(prisma, keys), gitlab, workspaces, approvals, close: () => prisma.$disconnect() };
+  return { prisma, userId: user.id, workspaceSources: new WorkspaceLogSources(prisma, cipher, keyVersion), detection: new PrismaSlsDetectionStore(prisma, keys), gitlab, workspaces, approvals, close: () => prisma.$disconnect() };
 }
 
 export async function getWebRuntime(): Promise<WebRuntime> {

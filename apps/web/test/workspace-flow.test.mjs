@@ -34,8 +34,8 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
       set innerHTML(value) {
         html = value;
         if (["active-workspace", "gitlab-group"].includes(id)) this.value = /<option value="([^"]*)"/.exec(value)?.[1] ?? "";
-        if (["repository-source-rows","legacy-source-rows","store-options"].includes(id)) {
-          for (const attr of ["data-configure-repo","data-monitor-id","data-adopt-id","data-enable-id","data-adopt-repository","data-store-name"]) {
+        if (["shared-source-rows","store-options"].includes(id)) {
+          for (const attr of ["data-monitor-id","data-enable-id","data-store-name"]) {
             const key = attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
             const entries = [...value.matchAll(new RegExp('<(button|select|input)[^>]*'+attr+'="([^"]+)"([^>]*)>', 'g'))];
             sourceElements.set(id+attr, entries.map(([, tag, v, attrs]) => {
@@ -68,7 +68,7 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
       if (selector === ".view") return nav.map((item) => elements.get(item.dataset.view)).filter(Boolean);
       if (selector === "#task-list [data-task]") return taskCards;
       if (selector === "[data-workspace-choice]") return workspaceChoices;
-      if (/^\[data-(configure-repo|monitor-id|adopt-id|enable-id|adopt-repository|store-name)\]$/.test(selector)) {
+      if (/^\[data-(monitor-id|enable-id|store-name)\]$/.test(selector)) {
         const attr = selector.slice(1, -1);
         return [...sourceElements].filter(([k])=>k.endsWith(attr)).flatMap(([, list])=>list);
       }
@@ -92,17 +92,18 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
       }
       if (url.endsWith("/repository-groups")) return response({ version: 0, connectionId: "connection", nodes: [] });
       if (url === "/api/workspaces") { createCalls++; return new Promise((resolve) => { pendingCreate = resolve; }); }
-      if (url.includes("/log-sources") || url.includes("/sls-connections") || url.endsWith("/log-source-bindings")) {
+      if (url.includes("/log-sources") || url.includes("/sls-connections")) {
         const id = url.split("/")[3];
         const body = options && JSON.parse(options.body);
         sourceRequests.push({url, body});
-        const ws = state.workspaces.find(w=>w.id===id);
         if (url.endsWith("/log-sources")) {
-          const owned = state.sources.filter(s=>s.workspaceId===id);
-          return response({connections:connections.get(id)||[], repositories:ws.repositories.map(r=>({
-            projectId:r.id,pathWithNamespace:r.pathWithNamespace,investigationBranch:"main",
-            sources:owned.filter(s=>s.boundProjectId===r.id)
-          })),legacySources:owned.filter(s=>!s.boundProjectId)});
+          if (!options) return response({connections: connections.get(id) || [], sources: state.sources.filter(s => s.workspaceId === id)});
+          if (body.logstores.includes("unreadable")) return {ok:false,json:async()=>({message:"Logstore read denied"})};
+          const connection = connections.get(id).find(c => c.id === body.connectionId);
+          const saved = body.logstores.map(logstore=>({id:id+"-"+logstore, workspaceId:id, project:connection.project, endpoint:connection.endpoint,
+            logstore, status:"ENABLED", recentLogs:[{msg:"live-"+logstore}] }));
+          state.sources.push(...saved);
+          return response({sources:saved});
         }
         if (url.endsWith("/sls-connections")) {
           const connection = {id:"connection-"+id,project:body.project,endpoint:body.endpoint};
@@ -112,21 +113,16 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
         if (url.includes("/logstores?")) {
           const params = new URLSearchParams(url.split("?")[1]);
           const name = params.get("search") || (params.get("offset")==="0"?"first":"second");
-          const bound = state.sources.find(s=>s.workspaceId===id && s.logstore===name);
-          return response({items:[{name, boundProjectId:bound?.boundProjectId||null, legacySourceId:null}],
+          const connection = connections.get(id).find(c => c.id === url.split("/")[5]);
+          const configured = state.sources.some(s=>s.workspaceId===id && s.project===connection.project && s.logstore===name);
+          return response({items:[{name, configured}],
             nextOffset:params.get("search")||params.get("offset")!=="0"?null:1});
         }
-        if (url.endsWith("/adopt") || url.endsWith("/enable")) {
-          const old = state.sources.find(s=>s.id===url.split("/")[5]);
-          old.boundProjectId = body.projectId;
-          if (url.endsWith("/enable") || old.status!=="PAUSED") old.status="ENABLED";
-          return response(old);
+        if (url.endsWith("/enable")) {
+          const source = state.sources.find(s=>s.workspaceId===id && s.id===url.split("/")[5]);
+          source.status="ENABLED";
+          return response(source);
         }
-        if (body.logstores.includes("unreadable")) return {ok:false,json:async()=>({message:"Logstore read denied"})};
-        const saved = body.logstores.map(logstore=>({ id:id+"-"+logstore, workspaceId:id, boundProjectId:body.projectId,
-          project:connections.get(id)[0].project, logstore, status:"ENABLED", recentLogs:[{msg:"live-"+logstore}] }));
-        state.sources.push(...saved);
-        return response({sources:saved});
       }
       if (url.startsWith("/api/tasks/")) {
         taskDetailCalls++;
@@ -163,8 +159,9 @@ test("successful creation opens log setup for the new Workspace before finishing
   assert.equal(ui.elements.get("workspace-gitlab-step").hidden, true);
   assert.equal(ui.elements.get("workspace-log-step").hidden, false);
   assert.match(ui.elements.get("workspace-create-title").textContent, /第二步.*acme\/second/);
-  assert.match(ui.elements.get("repository-source-rows").innerHTML, /acme\/second\/api/);
-  assert.equal(ui.elements.get("repository-sources-panel").parentElement.id, "wizard-source-slot");
+  assert.match(ui.elements.get("source-list-status").textContent, /尚未配置共享日志源/);
+  assert.equal(ui.elements.get("configure-source").disabled, false);
+  assert.equal(ui.elements.get("shared-sources-panel").parentElement.id, "wizard-source-slot");
   assert.equal(ui.elements.get("workspace-sources").hidden, true);
   assert.equal(ui.elements.get("workspace-log-step").hidden, false);
   ui.elements.get("finish-workspace").click();
@@ -223,12 +220,12 @@ test("workspace creation is hidden until requested and authentication methods ar
 
 function source() { return { id: "source-1", workspaceId: "ready", project: "custom-project", logstore: "custom-logstore", endpoint: "https://cn-shanghai.log.aliyuncs.com", consumerGroup: "custom-consumer", status: "ENABLED" }; }
 
-test("sidebar data sources opens repository configuration for the selected ready Workspace", async () => {
+test("sidebar data sources opens shared stream configuration for the selected ready Workspace", async () => {
   const ui = await openPage([workspace("ready"), workspace("failed","FAILED")]);
   ui.nav.find(n=>n.dataset.view==="sources").click();
   await setImmediate();
   assert.equal(ui.elements.get("workspace-sources").hidden,false);
-  assert.match(ui.elements.get("repository-source-rows").innerHTML,/acme\/ready\/api/);
+  assert.match(ui.elements.get("source-list-status").textContent,/尚未配置共享日志源/);
   assert.equal(ui.location.hash,"#sources");
   assert.doesNotMatch(ui.elements.get("active-workspace").innerHTML,/acme\/failed/);
 });
@@ -283,7 +280,7 @@ test("log sources are the final Workspace tab and the monitor is outside the glo
   const tabs = page.slice(page.indexOf('id="workspace-tabs"'), page.indexOf('id="workspace-designer"'));
   assert.match(tabs, /workspace-tab-tasks[\s\S]*workspace-tab-designer[\s\S]*workspace-tab-sources/);
   const sources = page.slice(page.indexOf('<section id="workspace-sources"'), page.indexOf('<div id="workspace-activity"'));
-  assert.match(sources, /id="repository-sources-panel"/);
+  assert.match(sources, /id="shared-sources-panel"/);
   assert.match(page, /id="workspace-log-step" hidden>[\s\S]*?id="wizard-source-slot"[\s\S]*?id="finish-workspace"/);
   assert.match(sources, /id="monitor-source" aria-label="切换日志数据源"/);
   assert.match(sources, /当前日志实时详情/);
@@ -351,31 +348,22 @@ test("new Workspace opens an inline right-side creation page and closes back to 
 });
 
 
-test("repositories share a saved SLS connection, bind checked stores across pages and searches, and display live data", async () => {
-  const ws = workspace("ready");
-  ws.repositories.push({id:"web",pathWithNamespace:"acme/web"});
+test("a Workspace without repositories configures multiple shared streams across directory pages and searches", async () => {
+  const ws = {...workspace("ready"), repositories: []};
   const ui = await openPage([ws]);
   const el = id=>ui.elements.get(id);
-  const repo = id=>ui.sourceElements("configure-repo").find(e=>e.dataset.configureRepo===id);
   const check = name=>{const box=ui.sourceElements("store-name").find(e=>e.dataset.storeName===name);box.checked=true;box.change(name);};
   el("workspace-tab-sources").click();
   await setImmediate();
-  assert.match(el("repository-source-rows").innerHTML,/acme\/ready\/api/);
-  assert.match(el("repository-source-rows").innerHTML,/acme\/web/);
-  assert.match(el("repository-source-rows").innerHTML,/尚未绑定/);
-  repo("ready-api").click();
-  const dialog = el("repository-source-editor");
+  assert.match(el("source-list-status").textContent,/尚未配置共享日志源/);
+  el("configure-source").click();
+  const dialog = el("shared-source-editor");
   assert.equal(dialog.open, true);
-  assert.match(el("source-editor-heading").textContent, /acme\/ready\/api/);
   el("new-project-secret").input("discard");
   dialog.dispatch("cancel");
   assert.equal(dialog.open, false);
   assert.equal(el("new-project-secret").value, "");
-  repo("web").click();
-  assert.match(el("source-editor-heading").textContent, /acme\/web/);
-  el("close-source-editor").click();
-  assert.equal(dialog.open, false);
-  repo("ready-api").click();
+  el("configure-source").click();
   el("new-project-name").input("shared-logs");
   el("new-project-endpoint").input("https://cn-shanghai.log.aliyuncs.com");
   el("new-project-key").input("test-key");
@@ -393,16 +381,16 @@ test("repositories share a saved SLS connection, bind checked stores across page
   el("search-stores").click();
   await setImmediate();
   check("third");
-  el("bind-stores").click();
+  el("add-stores").click();
   await setImmediate();
-  const save = ui.sourceRequests.find(c=>c.url.endsWith("/log-source-bindings"));
-  assert.deepEqual(save.body,{projectId:"ready-api",connectionId:"connection-ready",logstores:["first","second","third"]});
+  const save = ui.sourceRequests.find(c=>c.url.endsWith("/log-sources") && c.body);
+  assert.deepEqual(save.body,{connectionId:"connection-ready",logstores:["first","second","third"]});
   assert.equal(dialog.open, false);
-  assert.match(el("repository-source-rows").innerHTML,/acme\/ready\/api · third \/ shared-logs/);
+  assert.match(el("shared-source-rows").innerHTML,/third \/ shared-logs/);
   ui.sourceElements("monitor-id").find(e=>e.dataset.monitorId==="ready-third").click();
   assert.match(el("recent-logs").innerHTML,/live-third/);
-  assert.match(el("workspace-monitor").innerHTML,/归属仓库 acme\/ready\/api/);
-  repo("web").click();
+  assert.match(el("workspace-monitor").innerHTML,/third \/ shared-logs/);
+  el("configure-source").click();
   await setImmediate();
   assert.equal(ui.sourceElements("store-name")[0].disabled,true);
   assert.equal(ui.sourceRequests.filter(c=>c.url.endsWith("/sls-connections")).length,1);
@@ -410,45 +398,39 @@ test("repositories share a saved SLS connection, bind checked stores across page
   el("search-stores").click();
   await setImmediate();
   check("unreadable");
-  el("bind-stores").click();
+  el("add-stores").click();
   await setImmediate();
   assert.match(el("source-editor-status").textContent,/Logstore read denied/);
-  assert.equal(el("bind-stores").disabled,false);
-  assert.doesNotMatch(el("repository-source-rows").innerHTML,/unreadable/);
+  assert.equal(el("add-stores").disabled,false);
+  assert.doesNotMatch(el("shared-source-rows").innerHTML,/unreadable/);
 });
 
-test("legacy source adoption selects an explicit repository, retains live history and excludes foreign sources",async()=>{
+test("shared source history is available immediately and scoped to the selected Workspace", async()=>{
   const old = {...source(), logsConsumed:91, recentLogs:[{msg:"previous batch"}]};
   const ui = await openPage([workspace("ready"),workspace("other")],[old,{...source(),id:"outside",workspaceId:"other",logstore:"foreign"}]);
   const el=id=>ui.elements.get(id);
   el("workspace-tab-sources").click();
   await setImmediate();
-  assert.match(el("legacy-source-rows").innerHTML,/custom-logstore \/ custom-project/);
-  assert.match(el("workspace-monitor").innerHTML,/历史数据源待认领/);
-  assert.doesNotMatch(el("legacy-source-rows").innerHTML,/foreign/);
-  const select=ui.sourceElements("adopt-repository")[0];
-  select.change("ready-api");
-  ui.sourceElements("adopt-id")[0].click();
-  await setImmediate();
-  assert.deepEqual(ui.sourceRequests.find(c=>c.url.endsWith("/adopt")).body,{projectId:"ready-api"});
-  assert.doesNotMatch(el("legacy-source-rows").innerHTML,/custom-logstore/);
+  assert.match(el("shared-source-rows").innerHTML,/custom-logstore \/ custom-project/);
+  assert.doesNotMatch(el("shared-source-rows").innerHTML,/foreign/);
+  assert.equal(el("show-history").disabled, false);
   ui.sourceElements("monitor-id").find(e=>e.dataset.monitorId==="source-1").click();
   assert.match(el("workspace-monitor").innerHTML,/91/);
   assert.match(el("recent-logs").innerHTML,/previous batch/);
   ui.workspaceChoices[1].click();
   await setImmediate();
-  assert.match(el("legacy-source-rows").innerHTML,/foreign/);
-  assert.doesNotMatch(el("repository-source-rows").innerHTML,/custom-logstore/);
+  assert.match(el("shared-source-rows").innerHTML,/foreign/);
+  assert.doesNotMatch(el("shared-source-rows").innerHTML,/custom-logstore/);
 });
 
-test("reopening the sources URL restores bound repositories and reports fresh, stale and failed consumers",async()=>{
-  const running={...source(),boundProjectId:"ready-api",consumerStatus:"RUNNING", lastHeartbeatAt:new Date().toISOString()};
+test("reopening the sources URL restores shared streams and reports fresh, stale and failed consumers",async()=>{
+  const running={...source(),consumerStatus:"RUNNING", lastHeartbeatAt:new Date().toISOString()};
   const stale={...running,id:"stale",logstore:"stale-store",lastHeartbeatAt:new Date(Date.now()-120_000).toISOString()};
   const failed={...running,id:"failed",logstore:"failed-store",consumerStatus:"FAILED",consumerErrorCode:"READ_DENIED"};
   const ui=await openPage([workspace("ready")],[running,stale,failed],[], "#sources");
   const el=id=>ui.elements.get(id);
   assert.equal(el("workspace-sources").hidden,false);
-  assert.match(el("repository-source-rows").innerHTML,/custom-logstore/);
+  assert.match(el("shared-source-rows").innerHTML,/custom-logstore/);
   assert.match(el("workspace-monitor").innerHTML,/正在检测.*已追平/);
   el("monitor-source").change("stale");
   assert.match(el("workspace-monitor").innerHTML,/心跳已过期/);
@@ -462,7 +444,7 @@ test("reopening the sources URL restores bound repositories and reports fresh, s
 test("task detail names the triggering stream, reporting repo, evidence trail and independently supported root", async () => {
   const task = {
     id: "origin-task", workspaceId: "ready", title: "Request error", status: "AWAITING_APPROVAL",
-    occurrenceCount: 2, requestCount: 1, triggerSourceId: "source-1", triggerSourceName: "telemetry/checkout-errors",
+    occurrenceCount: 2, requestCount: 1, triggerSourceId: "source-1", triggerSourceName: "checkout-errors / telemetry",
     reportingRepository: { pathWithNamespace: "g/checkout" }, repositories: ["g/payments"],
     investigation: {
       summary: "Failure", confidence: "high", rootCause: "Invalid response", proposedFix: "Check client",
@@ -471,9 +453,10 @@ test("task detail names the triggering stream, reporting repo, evidence trail an
     },
   };
   const ui = await openPage([workspace("ready")], [], [task]);
+  assert.match(ui.elements.get("task-list").innerHTML, /触发日志源：checkout-errors \/ telemetry · 报错仓库：g\/checkout/);
   ui.taskCards[0].click();
   await setImmediate();
-  assert.match(ui.elements.get("task-detail-meta").textContent, /telemetry\/checkout-errors.*source-1.*报错仓库：g\/checkout/);
+  assert.match(ui.elements.get("task-detail-meta").textContent, /checkout-errors \/ telemetry.*source-1.*报错仓库：g\/checkout/);
   const detail = ui.elements.get("task-detail-content").textContent;
   assert.match(detail, /g\/payments · stable · a{40}/);
   assert.match(detail, /docs\/routing.md:3/);
@@ -481,38 +464,41 @@ test("task detail names the triggering stream, reporting repo, evidence trail an
 });
 
 
-test("adoption explicitly enables unpaused legacy sources and preserves pause until the operator enables",async()=>{
-  const statuses=["CONFIGURED","FAILED","VERIFIED","PAUSED"];
-  const sources=statuses.map(status=>({...source(),id:status,status}));
-  const ui=await openPage([workspace("ready")],sources,[],"#sources");
-  const el=id=>ui.elements.get(id);
-  const markup=el("legacy-source-rows").innerHTML;
-  for(const status of statuses.slice(0,3)) assert.match(markup,new RegExp('data-adopt-id="'+status+'"[^>]*>验证、启用并认领'));
-  assert.match(markup,/data-adopt-id="PAUSED"[^>]*>验证并认领（保持暂停）/);
-  ui.sourceElements("adopt-repository").find(e=>e.dataset.adoptRepository==="PAUSED").change("ready-api");
-  ui.sourceElements("adopt-id").find(e=>e.dataset.adoptId==="PAUSED").click();
+test("the same stream can report a confirmed repository and a separate pending task with no repair action", async () => {
+  const base = {workspaceId:"ready", triggerSourceName:"checkout-errors / telemetry", triggerSourceId:"source-1",
+    title:"Checkout failed", occurrenceCount:1, requestCount:1, project:"acme/api"};
+  const confirmed = {...base, id:"confirmed", status:"INVESTIGATION_PENDING", statusLabel:"待调查", reportingRepository:{pathWithNamespace:"acme/checkout"}};
+  const pending = {...base, id:"pending", status:"PENDING_IDENTIFICATION", statusLabel:"待识别", reportingRepository:null,
+    identificationReason:"多个仓库匹配该工作负载"};
+  const ui = await openPage([workspace("ready")],[],[confirmed,pending]);
+  const el = id=>ui.elements.get(id);
+  const list = el("task-list").innerHTML;
+  assert.match(list, /checkout-errors \/ telemetry · 报错仓库：acme\/checkout/);
+  assert.match(list, /checkout-errors \/ telemetry · 报错仓库：待识别/);
+  assert.doesNotMatch(el("approval-list").innerHTML,/data-approve/);
+  ui.taskCards[1].click();
   await setImmediate();
-  assert.match(el("source-list-status").textContent,/保持暂停/);
-  assert.match(el("repository-source-rows").innerHTML,/已暂停/);
-  assert.equal(ui.sourceRequests.filter(r=>r.url.endsWith("/enable")).length,0);
-  ui.sourceElements("enable-id")[0].click();
+  assert.match(el("task-detail-meta").textContent,/状态：待识别[\s\S]*触发日志源：checkout-errors \/ telemetry.*报错仓库：待识别/);
+  assert.match(el("task-detail-content").textContent,/多个仓库匹配该工作负载/);
+  assert.equal(el("retry-investigation").disabled,false);
+  el("automation-toggle").click();
   await setImmediate();
-  assert.deepEqual(ui.sourceRequests.find(r=>r.url.endsWith("/enable")), {url:"/api/workspaces/ready/log-sources/PAUSED/enable",body:{projectId:"ready-api"}});
-  assert.match(el("repository-source-rows").innerHTML,/已启用/);
-  assert.equal(ui.sourceElements("enable-id").length,0);
+  assert.equal(el("retry-investigation").disabled,true);
 });
 
-test("duplicate legacy streams identify the selectable source and retain read-only history after adoption",async()=>{
-  const historical = {...source(),id:"duplicate-id",status:"PAUSED",ownedByProjectId:"ready-api"};
-  const first = await openPage([workspace("ready")],[source(),{...source(),id:"another-id"}],[],"#sources");
-  const choices = first.elements.get("legacy-source-rows").innerHTML;
-  assert.match(choices,/认领此源将暂停同一日志流的其他历史源/);
-  assert.match(choices,/源 ID another-id/);
-  const claimed = await openPage([workspace("ready")],[historical,{...source(),boundProjectId:"ready-api"}],[],"#sources");
-  const remaining = claimed.elements.get("legacy-source-rows").innerHTML;
-  assert.match(remaining,/data-monitor-id="duplicate-id"/);
-  assert.match(remaining,/接管，可查看本条历史记录/);
-  assert.doesNotMatch(remaining,/data-adopt-id=/);
+test("paused and unverified shared streams require explicit enablement",async()=>{
+  const statuses=["CONFIGURED","FAILED","VERIFIED","PAUSED"];
+  const sources=statuses.map(status=>({...source(),id:status,status,logstore:status.toLowerCase()}));
+  const ui=await openPage([workspace("ready")],sources,[],"#sources");
+  const el=id=>ui.elements.get(id);
+  assert.deepEqual(ui.sourceElements("enable-id").map(button=>button.dataset.enableId),statuses);
+  assert.equal(ui.sourceRequests.filter(r=>r.url.endsWith("/enable")).length,0);
+  assert.match(el("shared-source-rows").innerHTML,/已暂停/);
+  ui.sourceElements("enable-id").find(b=>b.dataset.enableId==="PAUSED").click();
+  await setImmediate();
+  assert.deepEqual(ui.sourceRequests.find(r=>r.url.endsWith("/enable")), {url:"/api/workspaces/ready/log-sources/PAUSED/enable",body:{}});
+  assert.match(el("shared-source-rows").innerHTML,/已启用/);
+  assert.deepEqual(ui.sourceElements("enable-id").map(button=>button.dataset.enableId),statuses.slice(0,3));
 });
 
 test("an existing project connection can renew expiring STS credentials without changing its saved identity",async()=>{
@@ -522,7 +508,7 @@ test("an existing project connection can renew expiring STS credentials without 
   ui.connections.set("ready",[conn]);
   el("reload-source-rows").click();
   await setImmediate();
-  ui.sourceElements("configure-repo")[0].click();
+  el("configure-source").click();
   await setImmediate();
   assert.equal(el("renew-project-connection").hidden,false);
   el("renew-project-connection").click();
@@ -541,21 +527,20 @@ test("an existing project connection can renew expiring STS credentials without 
   assert.match(el("source-editor-status").textContent,/凭据已更新/);
 });
 
-test("overview reports only bindings for this workspace on initial load and after switching",async()=>{
-  const first=workspace("first"),second=workspace("second");
-  second.repositories=[...first.repositories];
-  const shared=first.repositories[0];
-  const current={...source(),workspaceId:"second",boundProjectId:shared.id};
-  const removed={...source(),id:"removed",workspaceId:"first",boundProjectId:"inactive",logstore:"retired"};
-  const ui=await openPage([first,second],[removed,current],[],"#overview",[{...shared,name:"api",detection:"SLS 已接入"}]);
+test("the overview counts workspace streams independently from its repository list",async()=>{
+  const first=workspace("first"), second=workspace("second");
+  second.repositories=first.repositories;
+  const shared={...source(),workspaceId:"second"};
+  const ui=await openPage([first,second],[shared],[],"#overview",[{...first.repositories[0],name:"api"}]);
   const el=id=>ui.elements.get(id);
-  assert.match(el("project-table").innerHTML,/未配置/);
-  assert.doesNotMatch(el("project-table").innerHTML,/SLS 已接入/);
-  assert.match(el("workspace-monitor").innerHTML,/仓库已移出/);
+  assert.match(el("project-table").innerHTML,/api/);
+  assert.equal(el("stat-sources").textContent,0);
   assert.equal(el("show-history").disabled,true);
   ui.workspaceChoices[1].click();
   await setImmediate();
-  assert.match(el("project-table").innerHTML,/SLS 已接入/);
+  assert.equal(el("stat-sources").textContent,1);
+  assert.equal(el("show-history").disabled,false);
+  assert.doesNotMatch(el("project-table").innerHTML,/SLS|未配置/);
 });
 
 test("task detail exposes an evidenced repository omitted by the read budget", async () => {

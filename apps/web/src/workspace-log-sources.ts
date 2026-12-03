@@ -14,13 +14,13 @@ export function connectionCredentials(body: Body, env = process.env): ReturnType
   return slsCredentials({ accessKeyId: env.SLS_ACCESS_KEY_ID, accessKeySecret: env.SLS_ACCESS_KEY_SECRET, securityToken: env.SLS_SECURITY_TOKEN || undefined });
 }
 
-export async function handleRepositoryLogSources(req: IncomingMessage, res: ServerResponse, url: URL, read: Reader, send: Sender) {
-  const match = /^\/api\/workspaces\/([^/]+)\/(log-sources|sls-connections|log-source-bindings)(?:\/([^/]+)\/(adopt|enable|logstores))?$/.exec(url.pathname);
+export async function handleWorkspaceLogSources(req: IncomingMessage, res: ServerResponse, url: URL, read: Reader, send: Sender) {
+  const match = /^\/api\/workspaces\/([^/]+)\/(log-sources|sls-connections)(?:\/([^/]+)\/(enable|logstores))?$/.exec(url.pathname);
   if (!match) return false;
   if (req.method === "POST" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
     throw new SlsRequestError(415, "日志源请求必须使用 application/json");
   const [, workspaceId, resource, id, action] = match;
-  const { userId, repositorySources: service } = await getWebRuntime();
+  const { userId, workspaceSources: service } = await getWebRuntime();
   if (resource === "log-sources" && !id && req.method === "GET") {
     send(res, 200, await service.overview(userId, workspaceId));
   } else if (resource === "sls-connections" && !id && req.method === "POST") {
@@ -31,10 +31,11 @@ export async function handleRepositoryLogSources(req: IncomingMessage, res: Serv
     const limit = url.searchParams.get("limit") ?? "25";
     if (![offset, limit].every(value => /^\d+$/.test(value))) throw new SlsRequestError(400, "无效的分页参数");
     send(res, 200, await service.directory(userId, workspaceId, id, url.searchParams.get("search") ?? "", Number(offset), Number(limit)));
-  } else if (resource === "log-source-bindings" && !id && req.method === "POST") {
-    send(res, 200, await service.bind(userId, workspaceId, await read(req)));
-  } else if (resource === "log-sources" && id && (action === "adopt" || action === "enable") && req.method === "POST") {
-    send(res, 200, await service[action](userId, workspaceId, id, (await read(req)).projectId));
+  } else if (resource === "log-sources" && !id && req.method === "POST") {
+    send(res, 200, await service.configure(userId, workspaceId, await read(req)));
+  } else if (resource === "log-sources" && id && action === "enable" && req.method === "POST") {
+    await read(req);
+    send(res, 200, await service.enable(userId, workspaceId, id));
   } else {
     send(res, 405, { message: "不支持的日志源操作" });
   }

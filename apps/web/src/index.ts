@@ -1,4 +1,5 @@
-import { handleRepositoryLogSources, connectionCredentials } from "./repository-log-sources.js";
+import { handleWorkspaceLogSources } from "./workspace-log-sources.js";
+import { logSourceName } from "./shared-sources.js";
 import { SlsRequestError, WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
 import { WorkspaceAutomationService } from "@qolmesgpt/control-plane";
 import { PrismaInvestigationStore } from "@qolmesgpt/control-plane";
@@ -47,14 +48,10 @@ function statusForError(error: unknown): number {
   return 500;
 }
 
-function safeDate(value: unknown, fallback: Date): Date {
-  const date = new Date(String(value ?? fallback.toISOString()));
-  return Number.isFinite(date.getTime()) ? date : fallback;
-}
-
 function statusLabel(status: string, approved: boolean): string {
   if (approved) return "已批准";
   const labels: Record<string, string> = {
+    PENDING_IDENTIFICATION: "待识别",
     INVESTIGATION_PENDING: "待调查",
     INVESTIGATING: "调查中",
     AWAITING_APPROVAL: "待审批",
@@ -71,30 +68,53 @@ function telemetry(source: { enabledAt: Date | null; consumerState: { checkpoint
   return { enabledAt: source.enabledAt?.toISOString() ?? null, logsConsumed: Number(summary.logsConsumed ?? 0), tasksCreated: Number(summary.tasksCreated ?? 0), lastLogAt: summary.lastLogAt ?? null, recentLogs: Array.isArray(summary.recentLogs) ? summary.recentLogs : [] };
 }
 
+const eventOriginSelect = {
+  logEvidenceJson: true, sourceTimestamp: true, dataSourceConnectionId: true,
+  dataSourceConnection: { select: { configJson: true } },
+  originProject: { select: { id: true, pathWithNamespace: true } },
+} as const;
+
+function taskOrigin(event: {
+  dataSourceConnectionId: string;
+  dataSourceConnection: { configJson: unknown };
+  originProject: { id: string; pathWithNamespace: string } | null;
+}) {
+  const config = event.dataSourceConnection.configJson as Record<string, unknown> | null;
+  const stream = typeof config?.logstore === "string" && typeof config.project === "string"
+    ? logSourceName({ logstore: config.logstore, project: config.project }) : null;
+  return { triggerSourceId: event.dataSourceConnectionId, triggerSourceName: stream, reportingRepository: event.originProject };
+}
+
+function identificationReason(task: { status: string; investigationResultJson: unknown }): string | null {
+  const result = task.investigationResultJson as Record<string, unknown> | null;
+  return task.status === "PENDING_IDENTIFICATION" && typeof result?.identificationReason === "string" ? result.identificationReason : null;
+}
+
 async function statePayload(workspaceId?: string) {
   const runtime = await getWebRuntime();
   const projects = await runtime.prisma.project.findMany({
     where: { createdByUserId: runtime.userId },
     orderBy: { updatedAt: "desc" },
-    include: { workspace: true, dataSources: { include: { consumerState: true } } },
+    include: { workspace: true },
   });
   const groupWorkspaces = await runtime.prisma.groupWorkspace.findMany({
     where: { group: { connection: { userId: runtime.userId } } },
-    include: { group: true, repositories: { where: { active: true }, include: { project: { include: { workspace: true } } } }, dataSources: { include: { consumerState: true } } },
+    include: { group: true, repositories: { where: { active: true }, include: { project: { include: { workspace: true } } } }, dataSources: { where: { type: "ALIYUN_SLS", streamKey: { not: null } }, include: { consumerState: true } } },
     orderBy: { updatedAt: "desc" },
   });
   const tasks = await runtime.prisma.investigationTask.findMany({
     where: { mergedIntoTaskId: null, ...(workspaceId ? { workspaceId } : {}), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
     orderBy: { lastSeenAt: "desc" },
     take: 100,
-    include: { project: { select: { id: true, pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { id: true, pathWithNamespace: true } } } }, errorEvent: { select: { logEvidenceJson: true, sourceTimestamp: true } }, approvals: { select: { decision: true, approvedAt: true }, take: 1 } },
+    include: { project: { select: { id: true, pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { id: true, pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, approvedAt: true }, take: 1 } },
   });
-  const sources = [...projects.flatMap((project) => project.dataSources.map((source) => {
+  const sources = groupWorkspaces.filter(workspace => !workspaceId || workspace.id === workspaceId).flatMap(workspace => workspace.dataSources.map(source => {
     const config = source.configJson as Record<string, unknown>;
+    const summary = source.consumerState?.checkpointSummary as Record<string, unknown> | null;
     return {
       ...telemetry(source),
       id: source.id,
-      projectId: project.id,
+      workspaceId: workspace.id,
       name: "Aliyun SLS",
       project: String(config.project ?? ""),
       logstore: String(config.logstore ?? ""),
@@ -103,41 +123,21 @@ async function statePayload(workspaceId?: string) {
       status: source.status,
       consumerStatus: source.consumerState?.status ?? "STOPPED",
       lastHeartbeatAt: source.consumerState?.lastHeartbeatAt?.toISOString() ?? null,
-      consumerErrorCode: (source.consumerState?.checkpointSummary as Record<string, unknown> | null)?.errorCode ?? null,
-      lagging: (source.consumerState?.checkpointSummary as Record<string, unknown> | null)?.lagging ?? null,
+      consumerErrorCode: summary?.errorCode ?? null,
+      lagging: summary?.lagging ?? null,
     };
-  })), ...groupWorkspaces.flatMap((workspace) => workspace.dataSources.map((source) => ({
-    ...telemetry(source),
-    id: source.id,
-    workspaceId: workspace.id,
-    projectId: null,
-    boundProjectId: source.boundProjectId,
-    name: "Aliyun SLS",
-    project: String((source.configJson as Record<string, unknown>).project ?? ""),
-    logstore: String((source.configJson as Record<string, unknown>).logstore ?? ""),
-    endpoint: String((source.configJson as Record<string, unknown>).endpoint ?? ""),
-    consumerGroup: source.consumerState?.consumerGroup ?? String((source.configJson as Record<string, unknown>).consumerGroup ?? ""),
-    status: source.status,
-    consumerStatus: source.consumerState?.status ?? "STOPPED",
-    lastHeartbeatAt: source.consumerState?.lastHeartbeatAt?.toISOString() ?? null,
-    consumerErrorCode: (source.consumerState?.checkpointSummary as Record<string, unknown> | null)?.errorCode ?? null,
-    lagging: (source.consumerState?.checkpointSummary as Record<string, unknown> | null)?.lagging ?? null,
-  })))];
-  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const monitoredProjects = new Set(groupWorkspaces.flatMap(workspace => {
-    if (workspaceId && workspace.id !== workspaceId) return [];
-    const activeProjects = new Set(workspace.repositories.map(repo => repo.projectId));
-    return workspace.dataSources.flatMap(source =>
-      source.boundProjectId && activeProjects.has(source.boundProjectId) ? [source.boundProjectId] : []);
   }));
-  const errorCount = await runtime.prisma.errorEvent.count({ where: { sourceTimestamp: { gte: cutoff }, dataSourceConnection: { ...(workspaceId ? { workspaceId } : {}), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] } } });
+  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const errorCount = await runtime.prisma.errorEvent.count({ where: {
+    sourceTimestamp: { gte: cutoff },
+    dataSourceConnection: { ...(workspaceId ? { workspaceId } : {}), workspace: { group: { connection: { userId: runtime.userId } } } },
+  } });
   return {
     projects: projects.map((project) => ({
       id: project.id,
       name: project.pathWithNamespace.split("/").at(-1) ?? project.pathWithNamespace,
       repository: project.pathWithNamespace,
       workspace: project.workspace?.relativePath ?? "未建立",
-      detection: (!workspaceId && project.dataSources.length) || monitoredProjects.has(project.id) ? "SLS 已接入" : "未配置",
       status: project.workspace?.status === "FAILED" ? "attention" : "healthy",
       health: project.workspace?.status === "READY" ? 100 : project.workspace ? 60 : 25,
     })),
@@ -161,6 +161,8 @@ async function statePayload(workspaceId?: string) {
         occurrenceCount: task.occurrenceCount, requestCount: task.requestCount,
         firstSeenAt: task.firstSeenAt, lastSeenAt: task.lastSeenAt,
         investigation: task.investigationResultJson,
+        ...taskOrigin(task.errorEvent),
+        identificationReason: identificationReason(task),
         detectedAt: task.errorEvent.sourceTimestamp.toISOString(),
         logEvidence: task.errorEvent.logEvidenceJson,
         projectId: task.projectId,
@@ -239,7 +241,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       sendJson(res, 200, await statePayload(url.searchParams.get("workspaceId") || undefined));
       return;
     }
-    if (await handleRepositoryLogSources(req, res, url, readBody, sendJson)) return;
+    if (await handleWorkspaceLogSources(req, res, url, readBody, sendJson)) return;
     const repositoryPath = url.pathname.match(/^\/api\/workspaces\/([^/]+)\/(repository-groups|repository-catalog|repository-branches)$/);
     if (repositoryPath) {
       const runtime = await getWebRuntime();
@@ -266,7 +268,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const runtime = await getWebRuntime();
       const body = await readBody(req);
       const sourceId = String(body.sourceId ?? "");
-      const allowed = await runtime.prisma.dataSourceConnection.findFirst({ where: { id: sourceId, status: "ENABLED", OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] }, select: { id: true } });
+      const allowed = await runtime.prisma.dataSourceConnection.findFirst({ where: { id: sourceId, type: "ALIYUN_SLS", status: "ENABLED", streamKey: { not: null }, workspace: { group: { connection: { userId: runtime.userId } } } }, select: { id: true } });
       if (!allowed) throw new Error("Enabled data source not found");
       const [source] = await runtime.detection.listEnabled(sourceId);
       if (!source) throw new Error("Data source credentials unavailable");
@@ -285,26 +287,6 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       }
       return;
     }
-    const slsVerify = req.method === "POST" && url.pathname === "/api/sls/verify";
-    if (slsVerify) {
-      const runtime = await getWebRuntime();
-      const body = await readBody(req);
-      const projectId = String(body.projectId ?? "");
-      const workspaceId = String(body.workspaceId ?? "");
-      if (Boolean(projectId) === Boolean(workspaceId)) throw new Error("请先选择 Group Workspace");
-      const endpoint = String(body.endpoint ?? "");
-      const project = String(body.project ?? "");
-      const logstore = String(body.logstore ?? "");
-      const consumerGroup = String(body.consumerGroup ?? "");
-      const config = { endpoint, project, logstore, consumerGroup, ...connectionCredentials(body) };
-      const connection = await runtime.sls.createSls({ userId: runtime.userId, projectId: projectId || undefined, workspaceId: workspaceId || undefined, sourceId: body.sourceId ? String(body.sourceId) : undefined }, config);
-      const connectionTest = await runtime.sls.verifyConnection(connection.id, config);
-      const now = new Date();
-      const readTest = await runtime.sls.verifyRead(connection.id, config, { from: safeDate(body.from, new Date(now.getTime() - 5 * 60_000)), to: safeDate(body.to, now) }, Math.min(100, Math.max(1, Number(body.limit ?? 20))));
-      const enabled = connectionTest.status === "passed" && (readTest.status === "passed" || readTest.status === "no_data") ? await runtime.sls.enable(connection.id) : null;
-      sendJson(res, 200, { ok: Boolean(enabled), connection, connectionTest, readTest, enabled, message: enabled ? "SLS 连接、读取测试通过，配置已加密保存并启用。" : "SLS 配置已保存，但连接或读取测试未通过。" });
-      return;
-    }
     const retryInvestigation = req.method === "POST" && url.pathname.match(/^\/api\/tasks\/([^/]+)\/investigate$/);
     if (retryInvestigation) {
       const runtime = await getWebRuntime();
@@ -320,10 +302,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const runtime = await getWebRuntime();
       const task = await runtime.prisma.investigationTask.findFirst({
         where: { id: decodeURIComponent(taskDetail[1]!), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
-        include: { events: { orderBy: { sourceTimestamp: "asc" }, take: 100, select: { sourceTimestamp: true, logEvidenceJson: true, traceId: true, requestId: true, dataSourceConnectionId: true, originProjectId: true, originProject: { select: { pathWithNamespace: true } } } }, project: { select: { pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { pathWithNamespace: true } } } }, errorEvent: { select: { sourceTimestamp: true, logEvidenceJson: true, dataSourceConnectionId: true, dataSourceConnection: { select: { configJson: true } }, originProject: { select: { id: true, pathWithNamespace: true } } } }, approvals: { select: { decision: true, groupRoleAtApproval: true, approvedAt: true } }, repairRuns: { include: { mergeRequest: true } } },
+        include: { events: { orderBy: { sourceTimestamp: "asc" }, take: 100, select: { sourceTimestamp: true, logEvidenceJson: true, traceId: true, requestId: true, dataSourceConnectionId: true, originProjectId: true, originProject: { select: { pathWithNamespace: true } } } }, project: { select: { pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, groupRoleAtApproval: true, approvedAt: true } }, repairRuns: { include: { mergeRequest: true } } },
       });
       if (!task) { sendJson(res, 404, { message: "任务不存在" }); return; }
-      const sourceConfig = task.errorEvent.dataSourceConnection.configJson as Record<string, unknown> | null;
       sendJson(res, 200, {
         id: task.id,
         project: task.project?.pathWithNamespace ?? task.workspace?.group.fullPath ?? "Group Workspace",
@@ -333,10 +314,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         occurrenceCount: task.occurrenceCount, requestCount: task.requestCount,
         firstSeenAt: task.firstSeenAt, lastSeenAt: task.lastSeenAt,
         evidenceVersion: task.evidenceVersion, analyzedVersion: task.analyzedVersion,
-        triggerSourceId: task.errorEvent.dataSourceConnectionId,
-        triggerSourceName: task.errorEvent.originProject && typeof sourceConfig?.project === "string" && typeof sourceConfig.logstore === "string" ? sourceConfig.project + "/" + sourceConfig.logstore : null,
-        reportingRepository: task.errorEvent.originProject,
         groupedLogs: task.events, mergedIntoTaskId: task.mergedIntoTaskId,
+        ...taskOrigin(task.errorEvent),
+        identificationReason: identificationReason(task),
         detectedAt: task.errorEvent.sourceTimestamp.toISOString(),
         logEvidence: task.errorEvent.logEvidenceJson,
         investigation: task.investigationResultJson,

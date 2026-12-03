@@ -105,7 +105,7 @@ button[aria-pressed="true"] { border-color: var(--accent-border); background: va
 .notice { border-color: #d8dffa; background: #f1f4ff; color: #36467b; }
 .notice[data-state="error"] { border-color: #ecc8cf; background: #fff0f2; color: #98364a; }
 .notice[data-state="success"] { border-color: #bddfce; background: #e7f5ef; color: #1b6755; }
-.field input, .field select, #legacy-source-rows select {
+.field input, .field select {
   min-height: 36px; padding: 7px 10px; border: 1px solid #cbd2de; border-radius: 6px; background: var(--surface);
 }
 .workspace-dialog { border-radius: 12px; box-shadow: 0 18px 70px rgb(37 48 80 / 18%); }
@@ -115,8 +115,7 @@ button[aria-pressed="true"] { border-color: var(--accent-border); background: va
 .task-card h4 { margin: 13px 0 6px; }
 .task-card .button { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
 .source-monitor-link { color: #3c50b6; }
-#repository-source-rows .workspace-name { font-size: 14px; }
-#repository-source-rows .workspace + .workspace { margin-top: 10px; padding-top: 10px; }
+#shared-source-rows .workspace + .workspace { margin-top: 10px; padding-top: 10px; }
 @media (min-width: 741px) and (max-width: 900px) {
   .shell.workspace-rail-open { grid-template-rows: auto 1fr; }
   .workspace-rail-open .sidebar { grid-row: 1 / 3; }
