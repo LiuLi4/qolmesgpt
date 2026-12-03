@@ -266,6 +266,7 @@ For the complete eval CLI reference (flags, env vars, model comparison, debuggin
 
 **Git Workflow Guidelines**:
 - Use `dev` as the default branch for future development and push completed work to `origin/dev`.
+- After confirming that a merge request (MR) has been merged into `dev`, delete that MR.
 - Use another development branch or update `master` only when the user explicitly requests it.
 - ALWAYS create commits, NEVER amend
 - ALWAYS merge, NEVER rebase
