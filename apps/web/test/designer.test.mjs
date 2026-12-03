@@ -58,3 +58,17 @@ test('Group and branch directories continue beyond page 100 without silently tru
  assert.ok(f.requests.some(r=>r.url.includes('/groups?page=101')));
  assert.ok(f.requests.some(r=>r.url.includes('repository-branches?projectId=p&page=101')));
 });
+
+test('Group selector orders full paths alphabetically and keeps a saved Group selected', async () => {
+  const f = setup();
+  f.payload = {version: 1, connectionId: 'c', nodes: [
+    {externalGroupId: 'saved', fullPath: 'Org/backend', x: 0, y: 0, repositories: []}
+  ]};
+  f.ui.render({workspaces: [{id: 'w', group: 'acme', repositories: []}]}, 'w');
+  await setImmediate();
+  f.elements('[data-node]')[0].click();
+  const select = f.el('repository-group-select');
+  const labels = Array.from(select.innerHTML.matchAll(/<option value="[^"]*">([^<]*)<\/option>/g), match => match[1]);
+  assert.deepEqual(labels, ['选择 Group…', 'acme', 'group-1', 'Org/backend', 'second']);
+  assert.equal(select.value, 'saved');
+});
