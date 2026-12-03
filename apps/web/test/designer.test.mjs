@@ -33,6 +33,28 @@ test('workspaces rail selects details and designer edits multiple Group nodes wi
  const put=f.requests.find(r=>r.options?.method==='PUT');assert.equal(JSON.parse(put.options.body).nodes[0].repositories[0].branch,'staging');
  f.el('close-repository-editor').click();assert.equal(f.el('repository-editor').hidden,true);
 });
+test('a saved Group node displays its real repository count and distinct branches and exposes inspector selection', async()=>{
+ const f=setup();
+ f.payload={version:1,connectionId:'c',nodes:[{externalGroupId:'g',fullPath:'acme/backend',x:370,y:260,repositories:[
+  {externalProjectId:'p',pathWithNamespace:'acme/api',branch:'main'},
+  {externalProjectId:'q',pathWithNamespace:'acme/jobs',branch:'main'},
+  {externalProjectId:'r',pathWithNamespace:'acme/web',branch:'hotfix'}
+ ]}]};
+ f.ui.render({workspaces:[{id:'w',group:'acme',repositories:[]}]},'w');
+ await setImmediate();
+ const html=()=>f.el('repository-nodes').innerHTML;
+ assert.match(html(),/left:370px;top:260px/);
+ assert.match(html(),/acme\/backend/);
+ assert.match(html(),/3 个调查仓库/);
+ assert.match(html(),/>main · hotfix</);
+ assert.match(html(),/aria-expanded="false" aria-controls="repository-editor"/);
+ f.elements('[data-node]')[0].click();
+ assert.match(html(),/aria-expanded="true" aria-controls="repository-editor"/);
+ assert.equal(f.el('repository-editor').hidden,false);
+ f.el('close-repository-editor').click();
+ assert.match(html(),/aria-expanded="false"/);
+});
+
 test('designer save failures retain draft; cancellation reloads; workspace switch fences asynchronous state',async()=>{
  const f=setup();const state={workspaces:[{id:'w',group:'acme',repositories:[]}]};f.ui.render(state,'w');await setImmediate();f.elements('[data-node]')[0].click();await setImmediate();f.elements('[data-project-branch]')[0].change('staging');f.failure=true;f.el('save-repository-canvas').click();await setImmediate();assert.equal(f.ui.isDirty(),true);assert.match(f.el('designer-message').textContent,/修改已保留/);
  f.el('cancel-repository-changes').click();await setImmediate();assert.equal(f.ui.isDirty(),false);assert.equal(f.ui.inspect().nodes[0].repositories[0].branch,'main');

@@ -55,7 +55,7 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
   elements.get("close-task-detail").parent = elements.get("task-detail");
   elements.get("retry-investigation").parent = elements.get("task-detail");
   elements.get("gitlab-auth-method") && (elements.get("gitlab-auth-method").value = "pat");
-  const nav = ["overview", "projects", "sources", "tasks", "approvals"].map((view) => element(`nav-${view}`, { view }));
+  const nav = ["overview", "projects", "sources", "approvals"].map((view) => element(`nav-${view}`, { view }));
   const location = { hash };
   let pendingCreate;
   let createCalls = 0;
@@ -566,4 +566,26 @@ test("task detail exposes an evidenced repository omitted by the read budget", a
   const ui = await openPage([workspace("ready")], [], [task]);
   ui.taskCards[0].click(); await setImmediate();
   assert.match(ui.elements.get("task-detail-content").textContent, /证据不完整[\s\S]*g\/dependency · stable · 读取失败：REPOSITORY_BUDGET_EXCEEDED[\s\S]*README.md:3/);
+});
+
+test("the workbench toolbar and rail retain their active view after data refresh", async () => {
+  const ui = await openPage([workspace("ready"), workspace("second")], [], [], "#tasks");
+  assert.equal(ui.location.hash, "#projects");
+  assert.equal(ui.nav.find(item => item.dataset.view === "projects")["aria-current"], "page");
+  for (const [route, title] of [["overview","运行总览 · acme/ready"], ["approvals","审批与修复 · acme/ready"], ["sources","日志数据源 · acme/ready"]]) {
+    const choice = ui.nav.find(item => item.dataset.view === route);
+    choice.click();
+    await ui.tick();
+    assert.equal(choice["aria-current"], "page");
+    assert.equal(ui.elements.get("page-title").textContent, title);
+  }
+  ui.workspaceChoices[1].click();
+  assert.equal(ui.location.hash, "#sources");
+  assert.equal(ui.elements.get("page-title").textContent, "日志数据源 · acme/second");
+  ui.nav.find(item => item.dataset.view === "overview").click();
+  ui.nav.find(item => item.dataset.view === "projects").click();
+  assert.equal(ui.elements.get("workspace-activity").hidden, false);
+  ui.elements.get("workspace-tab-designer").click();
+  await ui.tick();
+  assert.equal(ui.elements.get("page-title").textContent, "仓库设计器 · acme/second");
 });
