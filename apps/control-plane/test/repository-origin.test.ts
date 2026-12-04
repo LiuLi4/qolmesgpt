@@ -42,7 +42,7 @@ test("a shared stream isolates unresolved workloads and reuses confirmed mapping
     assert.equal(await write("unknown-b", "one", "other"), 1);
     assert.equal(await write("unknown-a", "one", "old"), 0);
     for (const [container, projectId] of [["frontend", front.id], ["backend", back.id]]) {
-      await p.workloadRepositoryMap.create({ data: { workspaceId: workspace.id, sourceId: source.id, workloadKey: workloadIdentity(tags(container))!, projectId, branch: "stable", repositoryConfigVersion: workspace.repositoryConfigVersion, evidence: {} } });
+      await p.workloadRepositoryMap.create({ data: { workspaceId: workspace.id, sourceId: source.id, workloadKey: workloadIdentity(tags(container))!, projectId, branch: "stable", repositoryConfigVersion: workspace.repositoryConfigVersion, evidence: { matcherVersion: 2 } } });
     }
     assert.equal(await write("frontend", "cross", "first"), 1);
     assert.equal(await write("backend", "other", "second"), 1);

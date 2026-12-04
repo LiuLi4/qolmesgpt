@@ -49,8 +49,9 @@ export async function createInvestigationRuntime() {
   async function prepare(job: InvestigationJob, owner: string) {
     if (job.workspaceId) {
       if (!job.triggerSourceId) throw new Error("Workspace investigation source missing");
-      const projectId = await resolveWorkloadOrigin(prisma, keys, job.workspaceId, job.triggerSourceId, job.errorEvidence);
-      const identified = await store.recordOrigin(job, owner, projectId);
+      let reason: string | undefined;
+      const projectId = await resolveWorkloadOrigin(prisma, keys, job.workspaceId, job.triggerSourceId, job.errorEvidence, code => { reason = code; });
+      const identified = await store.recordOrigin(job, owner, projectId, reason);
       if (!identified) return null;
       job = identified;
     }

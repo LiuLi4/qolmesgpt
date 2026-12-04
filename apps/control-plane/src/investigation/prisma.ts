@@ -96,7 +96,7 @@ export class PrismaInvestigationStore {
   }
 
   /** Fence repository identification against configuration changes, pause, and outbox lease loss. */
-  async recordOrigin(job: InvestigationJob, owner: string, resolved: string | null): Promise<InvestigationJob | null> {
+  async recordOrigin(job: InvestigationJob, owner: string, resolved: string | null, reason?: string): Promise<InvestigationJob | null> {
     const { workspaceId, triggerSourceId } = job;
     if (!workspaceId || !triggerSourceId) throw new Error("Workspace investigation source missing");
     const workloadKey = workloadIdentity(job.errorEvidence);
@@ -121,7 +121,8 @@ export class PrismaInvestigationStore {
       if (!confirmed) {
         await tx.investigationTask.update({ where: { id: job.taskId }, data: {
           status: "PENDING_IDENTIFICATION", analyzedVersion: 0, investigationResultJson: {
-            identificationReason: workloadKey ? "现有工作负载与仓库证据尚未确认唯一的报错仓库。" : "触发日志缺少足以识别工作负载的运行时元数据。",
+            ...(reason ? { identificationCode: reason } : {}),
+            identificationReason: reason === "METADATA_CONFLICT" ? "运行时元数据存在冲突或超出长度限制，无法确认报错仓库。" : workloadKey ? "现有工作负载与仓库证据尚未确认唯一的报错仓库。" : "触发日志缺少足以识别工作负载的运行时元数据。",
           },
         } });
         await tx.taskRepository.deleteMany({ where: { taskId: job.taskId } });

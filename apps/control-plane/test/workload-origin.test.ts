@@ -20,6 +20,10 @@ const log = {
 test("source-scoped workload key is stable across replicas and distinct across clusters, namespaces, containers and images", () => {
   const key = workloadIdentity(log);
   assert.ok(key);
+  const fromContents = Object.fromEntries(Object.entries(log).map(([field, value]) =>
+    [field.replace(/^__tag__:_(pod_name|container_name|namespace|image_name)_$/, "__qolmes_workload.Contents.$1"), value]));
+  assert.equal(workloadIdentity(fromContents), key);
+  assert.equal(workloadIdentity({ ...fromContents, "__qolmes_workload.conflict": 1 }), null);
   assert.equal(workloadIdentity({ ...log, log: "application text" }), key);
   const conflicting = { ...log, "__tag__:_container_name_": "spoofed" };
   assert.equal(workloadIdentity({ ...log, log: conflicting, content: JSON.stringify(conflicting) }), key);
@@ -96,6 +100,15 @@ test("GitLab branch proof, cache isolation, conflicting evidence and unreadable 
     const resolve = (record: typeof log = log) => resolveWorkloadOrigin(p, keys, workspaceId, source.id, record);
     const cache = () => cachedWorkloadOrigin(p, workspaceId, source.id, log);
     assert.deepEqual(await Promise.all([resolve(), resolve()]), [origin, origin]);
+    const files = projects.get("2")!.files;
+    files["go.mod"] = "module " + new URL(conn.instanceUrl).host + "/examples/unused.git\n";
+    const goLog = { ...log, "__tag__:_pod_name_": "unused-7d646f6dbd-4x7qr", "__tag__:_container_name_": "unused" };
+    const goProject = await p.project.findFirstOrThrow({ where: { externalProjectId: "2" } });
+    assert.equal(await resolve(goLog), goProject.id);
+    await p.workloadRepositoryMap.deleteMany({ where: { projectId: goProject.id } });
+    files["go.mod"] = "module wrong.example/examples/unused.git\n";
+    assert.equal(await resolve(goLog), null);
+    delete files["go.mod"];
     const before = seen.length;
     assert.equal(await resolve(), origin);
     assert.equal(seen.length, before);

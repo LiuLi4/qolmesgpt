@@ -1,3 +1,4 @@
+import { workloadPrefix } from "@qolmesgpt/contracts";
 import { Prisma, type PrismaClient } from "../generated/prisma/client.js";
 import { decryptSecret, redact, type KeyProvider } from "@qolmesgpt/security";
 import { parseEncryptedSecret } from "../integrations/gitlab/types.js";
@@ -55,6 +56,7 @@ function sanitize(value: unknown, secrets: readonly string[]): unknown {
 export function evidence(record: Readonly<Record<string, unknown>>, secrets: readonly string[]): Prisma.InputJsonValue {
   const fields = Object.entries(record);
   const identityPriority = (key: string) => {
+    if (key.startsWith(workloadPrefix)) return 3;
     if (/^__tag__:_(?:cluster_id|namespace|pod_name|deployment_name|container_name|image_name)_$/.test(key)) return 2;
     return /^(?:kubernetes|k8s\.[a-z]+\.name|container\.image\.name|_?(?:cluster_id|namespace|pod_name|deployment_name|container_name|image_name)_?)$/.test(key) ? 1 : 0;
   };

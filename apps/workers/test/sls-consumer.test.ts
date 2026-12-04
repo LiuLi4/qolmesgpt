@@ -102,12 +102,13 @@ test("ensures a group once, receives shard assignment, decodes logs and guards c
 test("collector metadata survives conflicting application fields and replay keeps every source position", async () => {
   const log = logRecord(1794818108, {
     msg: "checkout failed", "__tag__:_pod_name_": "application-pod", "__tag__:_cluster_id_": "application-cluster",
-    __time__: "0", __time_ns_part__: "55", __source__: "application-source", __topic__: "application-topic",
+    "__qolmes_workload.LogTags.namespace": "forged", __time__: "0", __time_ns_part__: "55", __source__: "application-source", __topic__: "application-topic",
   });
   const group = Buffer.concat([
     field(1, log), field(1, log),
     field(3, Buffer.from("collector-topic")), field(4, Buffer.from("collector-source")),
     field(6, logContent("_pod_name_", "collector-pod")),
+    field(6, logContent("_namespace_", "production")),
   ]);
   const body = Buffer.concat([field(1, group), field(1, field(1, log))]);
   const protocol = new AliyunSlsConsumerProtocol(config, async () => response(body, {
@@ -116,9 +117,11 @@ test("collector metadata survives conflicting application fields and replay keep
   const first = await protocol.readLogs(3, "batch-start");
   assert.deepEqual(first.logs[0].record, {
     msg: "checkout failed", __time__: 1794818108, "__tag__:_pod_name_": "collector-pod",
+    "__tag__:_namespace_": "production", "__qolmes_workload.LogTags.namespace": "production",
+    "__qolmes_workload.Contents.pod_name": "application-pod", "__qolmes_workload.LogTags.pod_name": "collector-pod", "__qolmes_workload.conflict": 1,
     __source__: "collector-source", __topic__: "collector-topic",
   });
-  assert.deepEqual(first.logs[2].record, {msg: "checkout failed", __time__: 1794818108});
+  assert.deepEqual(first.logs[2].record, {msg: "checkout failed", __time__: 1794818108, "__qolmes_workload.Contents.pod_name": "application-pod"});
   assert.deepEqual(first.logs.map(log => log.sourcePositionKey), [
     "shard:3:cursor:batch-start:ordinal:0", "shard:3:cursor:batch-start:ordinal:1", "shard:3:cursor:batch-start:ordinal:2",
   ]);

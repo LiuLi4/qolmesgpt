@@ -1,3 +1,4 @@
+import { workloadConflict, workloadPrefix } from "@qolmesgpt/contracts";
 import { createHash } from "node:crypto";
 import { decryptSecret, type KeyProvider } from "@qolmesgpt/security";
 import { parseAllDocuments } from "yaml";
@@ -30,9 +31,10 @@ function workload(record: unknown): Workload | null {
   const inner = outer.logEvidenceJson ?? outer.log;
   const envelope = typeof outer.eventId === "string" || typeof outer.evidenceId === "string";
   const f = inner && envelope && Object.keys(outer).every(key => envelopeFields.has(key)) ? object(inner) : outer;
+  if (f[workloadConflict]) return null;
   const k8s = object(f.kubernetes);
   function field(tag: string, otel: string, nested: string) {
-    const raw = f[`__tag__:_${tag}_`] ?? f[`_${tag}_`] ?? f[otel] ?? k8s[nested] ?? f[tag];
+    const raw = f[workloadPrefix + "LogTags." + tag] ?? f[workloadPrefix + "Contents." + tag] ?? f[`__tag__:_${tag}_`] ?? f[`_${tag}_`] ?? f[otel] ?? k8s[nested] ?? f[tag];
     return typeof raw === "string" && raw.length <= 255 ? raw : "";
   }
   const name = (value: string) => /^[a-z0-9][a-z0-9._-]{0,252}$/.test(value) ? value : "";
@@ -56,12 +58,14 @@ export function workloadIdentity(record: unknown): string | null {
 }
 
 type CacheDb = Pick<Prisma.TransactionClient, "workloadRepositoryMap">;
+// Older scans did not inspect Go module declarations or Kubernetes List manifests.
+const matcherVersion = 2;
 const cacheLifetimeMs = 24 * 60 * 60_000;
 export async function cachedWorkloadOrigin(db: CacheDb, workspaceId: string, sourceId: string, record: unknown): Promise<string | null> {
   const workloadKey = workloadIdentity(record);
   if (!workloadKey) return null;
   const mapping = await db.workloadRepositoryMap.findFirst({
-    where: { workspaceId, sourceId, workloadKey, verifiedAt: { gt: new Date(Date.now() - cacheLifetimeMs) },
+    where: { workspaceId, sourceId, workloadKey, evidence: { path: ["matcherVersion"], equals: matcherVersion }, verifiedAt: { gt: new Date(Date.now() - cacheLifetimeMs) },
       source: { workspaceId }, repository: { active: true, project: { connection: { status: "ACTIVE", OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } } } },
     select: { projectId: true, branch: true, repositoryConfigVersion: true, repository: { select: {
       investigationBranch: true, workspace: { select: { repositoryConfigVersion: true, group: { select: { connectionId: true } } } },
@@ -75,7 +79,7 @@ export async function cachedWorkloadOrigin(db: CacheDb, workspaceId: string, sou
 }
 
 interface Candidate { projectId: string; investigationBranch: string; project: { externalProjectId: string; pathWithNamespace: string; connectionId: string } }
-interface Proof { file: string; rule: "package-and-image" | "package-and-pod" | "deployment-and-container"; commit: string }
+interface Proof { file: string; rule: "package-and-image" | "package-and-pod" | "deployment-and-container" | "go-module-and-image" | "go-module-and-pod"; commit: string }
 const directories = /^(?:k8s|kubernetes|deploy|deployment|deployments|manifests)$/i;
 const maxRepos = 30;
 
@@ -88,11 +92,17 @@ function podMatches(data: Workload, slug: string) {
     (data.deployment === slug || data.deployment.startsWith(slug + "-"));
 }
 
-function manifestMatches(source: string, data: Workload): boolean {
+function manifestMatches(source: string, data: Workload, file: string): boolean {
   if (!data.container || !data.deployment) return false;
-  for (const doc of parseAllDocuments(source, { schema: "core" })) {
+  const documents: unknown[] = file.endsWith(".json") ? [JSON.parse(source)] : parseAllDocuments(source, { schema: "core" }).map(doc => {
     if (doc.errors.length) throw new Error("MANIFEST_UNREADABLE");
-    const manifest = object(doc.toJS({ maxAliasCount: 16 }));
+    return doc.toJS({ maxAliasCount: 16 });
+  });
+  const manifests = documents.flatMap(value => {
+    const doc = object(value);
+    return doc.kind === "List" && doc.apiVersion === "v1" && Array.isArray(doc.items) ? doc.items.map(object) : [doc];
+  });
+  for (const manifest of manifests) {
     const isWorkload = manifest.apiVersion === "apps/v1" && ["Deployment", "StatefulSet", "DaemonSet"].includes(String(manifest.kind));
     if (!isWorkload && !(manifest.apiVersion === "batch/v1" && manifest.kind === "Job")) continue;
     const meta = object(manifest.metadata);
@@ -113,7 +123,7 @@ function manifestMatches(source: string, data: Workload): boolean {
 type ReadApi = (endpoint: string) => Promise<{ text: string; nextPage: boolean }>;
 
 /** A single scan pins every allowed file in a project to its selected branch's commit. */
-async function inspectCandidate(candidate: Candidate, data: Workload, read: ReadApi): Promise<Proof | null> {
+async function inspectCandidate(candidate: Candidate, data: Workload, read: ReadApi, gitlabHost: string): Promise<Proof | null> {
   const project = candidate.project;
   if (!validBranch(candidate.investigationBranch)) throw new Error("INVALID_BRANCH");
   const base = "/projects/" + encodeURIComponent(project.externalProjectId);
@@ -142,8 +152,9 @@ async function inspectCandidate(candidate: Candidate, data: Workload, read: Read
       }
       if (type !== "blob" || mode === "120000") continue;
       const pkg = path === "package.json" && (imageMatch || podMatch);
+      const goModule = path === "go.mod" && (imageMatch || podMatch);
       const manifest = (directory || /deploy|statefulset|daemonset|worker|manifest/i.test(name)) && /\.ya?ml$|\.json$/i.test(name) && !/secret|configmap|lock/i.test(name);
-      if (!pkg && !manifest) continue;
+      if (!pkg && !goModule && !manifest) continue;
       if (++fileCount > 16) throw new Error("FILE_LIMIT");
       const raw = await read(base + "/repository/files/" + encodeURIComponent(path) + "/raw?ref=" + commit);
       if (pkg) {
@@ -152,7 +163,11 @@ async function inspectCandidate(candidate: Candidate, data: Workload, read: Read
         if (declared === slug || (scoped && (scoped[2] === slug || scoped[1] + "-" + scoped[2] === slug))) {
           return { file: path, rule: imageMatch ? "package-and-image" : "package-and-pod", commit };
         }
-      } else if (manifestMatches(raw.text, data)) {
+      } else if (goModule) {
+        const module = /^module[ \t]+["`]?([^"\s`]+)["`]?[ \t]*(?:\/\/[^\n]*)?$/m.exec(raw.text)?.[1]?.replace(/\.git$/, "");
+        if (module === gitlabHost + "/" + project.pathWithNamespace)
+          return { file: path, rule: imageMatch ? "go-module-and-image" : "go-module-and-pod", commit };
+      } else if (manifestMatches(raw.text, data, path)) {
         return { file: path, rule: "deployment-and-container", commit };
       }
     }
@@ -177,17 +192,18 @@ function repositoryReader(instanceUrl: string, headers: HeadersInit, signal: Abo
       const chunk = await reader.read();
       if (chunk.done) break;
       size += chunk.value.length;
-      if (size > 128 * 1024) { await reader.cancel(); throw new Error("RESPONSE_LIMIT"); }
+      if (size > 512 * 1024) { await reader.cancel(); throw new Error("RESPONSE_LIMIT"); }
       chunks.push(chunk.value);
     }
     return { text: Buffer.concat(chunks).toString("utf8"), nextPage: Boolean(response.headers.get("x-next-page")) };
   };
 }
 
-export async function resolveWorkloadOrigin(prisma: PrismaClient, keys: KeyProvider, workspaceId: string, sourceId: string, record: unknown): Promise<string | null> {
+export async function resolveWorkloadOrigin(prisma: PrismaClient, keys: KeyProvider, workspaceId: string, sourceId: string, record: unknown, onUnresolved?: (reason: string) => void): Promise<string | null> {
+  const unresolved = (reason: string) => { onUnresolved?.(reason); return null; };
   const data = workload(record);
   const workloadKey = workloadIdentity(record);
-  if (!data || !workloadKey) return null;
+  if (!data || !workloadKey) return unresolved(object(record)[workloadConflict] ? "METADATA_CONFLICT" : "METADATA_MISSING");
   const existing = await cachedWorkloadOrigin(prisma, workspaceId, sourceId, record);
   if (existing) return existing;
   const source = await prisma.dataSourceConnection.findFirst({
@@ -199,10 +215,10 @@ export async function resolveWorkloadOrigin(prisma: PrismaClient, keys: KeyProvi
     } } } },
   });
   const workspace = source?.workspace;
-  if (!workspace || !workspace.repositories.length || workspace.repositories.length > maxRepos) return null;
+  if (!workspace || !workspace.repositories.length || workspace.repositories.length > maxRepos) return unresolved("REPOSITORY_SCOPE_UNAVAILABLE");
   const connection = workspace.group.connection;
   if (connection.status !== "ACTIVE" || (connection.expiresAt && connection.expiresAt <= new Date()) ||
-      workspace.repositories.some(r => r.project.connectionId !== connection.id)) return null;
+      workspace.repositories.some(r => r.project.connectionId !== connection.id)) return unresolved("CONNECTION_UNAVAILABLE");
   const matches: { candidate: Candidate; proof: Proof }[] = [];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20_000);
@@ -210,27 +226,29 @@ export async function resolveWorkloadOrigin(prisma: PrismaClient, keys: KeyProvi
     const token = decryptSecret(parseEncryptedSecret(connection.accessTokenCiphertext), keys);
     const headers: HeadersInit = connection.authType === "PAT" ? { "PRIVATE-TOKEN": token } : { Authorization: "Bearer " + token };
     const read = repositoryReader(connection.instanceUrl, headers, controller.signal);
+    const gitlabHost = new URL(connection.instanceUrl).host;
     for (let i = 0; i < workspace.repositories.length; i += 4) {
       await Promise.all(workspace.repositories.slice(i, i + 4).map(async candidate => {
-        const proof = await inspectCandidate(candidate, data, read);
+        const proof = await inspectCandidate(candidate, data, read, gitlabHost);
         if (proof) matches.push({ candidate, proof });
       }));
-      if (matches.length > 1) return null;
+      if (matches.length > 1) return unresolved("MULTIPLE_MATCHES");
     }
-  } catch {
+  } catch (error) {
     // An inaccessible or incomplete candidate might have contained conflicting evidence.
-    return null;
+    const code = error instanceof Error ? error.message : "";
+    return unresolved(["TREE_LIMIT", "FILE_LIMIT", "READ_LIMIT", "RESPONSE_LIMIT", "MANIFEST_UNREADABLE", "GITLAB_UNAVAILABLE"].includes(code) ? code : "REPOSITORY_SCAN_INCOMPLETE");
   } finally { clearTimeout(timer); controller.abort(); }
-  if (matches.length !== 1) return null;
+  if (matches.length !== 1) return unresolved("NO_REPOSITORY_PROOF");
   const { candidate, proof } = matches[0]!;
   const otherClaim = workspace.repositories.some(r => {
     const slug = r.project.pathWithNamespace.split("/").at(-1)!;
     return r.projectId !== candidate.projectId && (slug === namedImage(data.image) || podMatches(data, slug));
   });
-  if (otherClaim) return null;
+  if (otherClaim) return unresolved("MULTIPLE_MATCHES");
   const key = { workspaceId, sourceId, workloadKey };
   const values = { projectId: candidate.projectId, branch: candidate.investigationBranch, repositoryConfigVersion: workspace.repositoryConfigVersion,
-    verifiedAt: new Date(), evidence: { ...proof, workload: { ...data } } };
+    verifiedAt: new Date(), evidence: { matcherVersion, ...proof, workload: { ...data } } };
   return prisma.$transaction(async tx => {
     // Configuration writes lock this same row before changing membership. An older scan
     // must never replace evidence already verified against a newer candidate set.

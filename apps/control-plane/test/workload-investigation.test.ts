@@ -50,7 +50,7 @@ test("unidentified work parks without an outbox, retries, and only attributes ma
 
     const repo = await p.project.create({ data: { connectionId: git.id, groupId: group.id, externalProjectId: "orders", pathWithNamespace: "root/orders", defaultBranch: "main", createdByUserId: user.id } });
     await p.workspaceRepository.create({ data: { workspaceId: ws.id, projectId: repo.id, investigationBranch: "main" } });
-    await p.workloadRepositoryMap.create({ data: { workspaceId: ws.id, sourceId: shared.id, projectId: repo.id, branch: "main", repositoryConfigVersion: ws.repositoryConfigVersion, workloadKey, evidence: { file: "deployment.yaml" } } });
+    await p.workloadRepositoryMap.create({ data: { workspaceId: ws.id, sourceId: shared.id, projectId: repo.id, branch: "main", repositoryConfigVersion: ws.repositoryConfigVersion, workloadKey, evidence: { matcherVersion: 2, file: "deployment.yaml" } } });
     await store.retry(task.id);
     const second = await store.claim("second");
     assert.ok(second);

@@ -1,3 +1,4 @@
+import { workloadPrefix } from "@qolmesgpt/contracts";
 import type { DataSourceConnectionTestResult, DataSourceReadTestResult, BoundedRange } from "@qolmesgpt/contracts";
 import { aliyunSlsClientFactory } from "./client.js";
 import type { SlsAdapter, SlsClientFactory, SlsConfig, SlsLogRecord } from "./types.js";
@@ -69,7 +70,8 @@ export class AliyunSlsAdapter implements SlsAdapter {
       const client = this.clientFactory.create(config);
       const search = { query, line: limit, offset: 0, reverse: true };
       const result = await client.getLogs(config.project, config.logstore, range.from, range.to, search, timeoutMs);
-      const records = recordsFromResponse(result).slice(0, limit);
+      const records = recordsFromResponse(result).slice(0, limit).map(row =>
+        Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith(workloadPrefix))));
       return { status: records.length ? "passed" : "no_data", records, safeSummary: { endpoint: config.endpoint, project: config.project, logstore: config.logstore, count: records.length, limit } };
     } catch (error) {
       const failure = safeError(error);
