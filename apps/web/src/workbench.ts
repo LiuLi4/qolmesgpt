@@ -109,10 +109,16 @@ button[aria-pressed="true"] { border-color: var(--accent-border); background: va
 }
 .workspace-dialog { border-radius: 12px; box-shadow: 0 18px 70px rgb(37 48 80 / 18%); }
 .workspace-dialog::backdrop { background: rgb(33 42 72 / 28%); }
-.task-card { padding: 18px; }
+.task-grid { grid-auto-rows: 1fr; }
+.task-card { padding: 18px; display: flex; flex-direction: column; }
 .task-card:hover, .task-card:focus-visible { border-color: var(--accent-border); }
-.task-card h4 { margin: 13px 0 6px; }
-.task-card .button { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.task-card h4, .task-card .task-project {
+  display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
+.task-card h4 { margin: 13px 0 6px; -webkit-line-clamp: 3; }
+.task-card .task-project { -webkit-line-clamp: 2; }
+.task-card .task-meta { margin-top: auto; padding-top: 12px; }
+.task-card .button { align-self: flex-start; color: var(--accent); background: var(--accent-soft); border-color: transparent; }
 @media (min-width: 741px) and (max-width: 900px) {
   .shell.workspace-rail-open { grid-template-rows: auto 1fr; }
   .workspace-rail-open .sidebar { grid-row: 1 / 3; }

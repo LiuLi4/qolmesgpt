@@ -518,6 +518,21 @@ test("task detail names the triggering stream, reporting repo, evidence trail an
 });
 
 
+test("task detail distinguishes queued, running and paused investigations", async () => {
+  for (const [status, automationEnabled, message] of [
+    ["INVESTIGATION_PENDING", true, "已排队，等待调查进程领取。"],
+    ["INVESTIGATING", true, "调查进程已领取任务，正在调查。"],
+    ["INVESTIGATION_PENDING", false, "自动调查已暂停，恢复后继续排队。"],
+    ["CLOSED", true, "尚无调查结论。"],
+  ]) {
+    const task = {id:"state-task", workspaceId:"ready", title:"Request failed", status};
+    const ui = await openPage([{...workspace("ready"), automationEnabled}], [], [task]);
+    ui.taskCards[0].click();
+    await setImmediate();
+    assert.equal(ui.elements.get("task-detail-content").textContent, message);
+  }
+});
+
 test("the same stream can report a confirmed repository and a separate pending task with no repair action", async () => {
   const base = {workspaceId:"ready", triggerSourceName:"checkout-errors / telemetry", triggerSourceId:"source-1",
     title:"Checkout failed", occurrenceCount:1, requestCount:1, project:"acme/api"};
