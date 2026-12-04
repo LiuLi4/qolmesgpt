@@ -83,7 +83,7 @@ function markNavigation(route){
 function updateGlobalTitle(route){
   if(route!=='approvals')return;
   var workspace=groupWorkspaces.find(function(item){return item.id===activeWorkspaceId});
-  document.getElementById('page-title').textContent=titles[route]+(workspace?' · '+workspace.group:'');
+  document.getElementById('page-title').textContent=titles[route]+(workspace?' · '+workspaceLabel(workspace):'');
 }
 function setView(name){
   var route=name==='overview'?'projects':name;
@@ -111,7 +111,7 @@ function render(state,selectedWorkspaceId){
 currentState=state;dataSources=state.sources||[];groupWorkspaces=state.workspaces||[];
 var ready=groupWorkspaces.filter(function(w){return w.status==='READY'});var chosen=selectedWorkspaceId||activeWorkspaceId;activeWorkspaceId=groupWorkspaces.some(function(w){return w.id===chosen})?chosen:(ready[0]?ready[0].id:'');
 if(inLogSetup()&&document.getElementById('workspace-log-step').dataset.workspaceId!==activeWorkspaceId){workspaceDesigner.showCreate(false);moveSourcePanel(false)}
-var options=ready.map(function(w){return '<option value="'+esc(w.id)+'">'+esc(w.group)+'</option>'}).join('')||'<option value="">暂无已就绪的 Workspace</option>';
+var options=ready.map(function(w){return '<option value="'+esc(w.id)+'">'+esc(workspaceLabel(w))+'</option>'}).join('')||'<option value="">暂无已就绪的 Workspace</option>';
 var select=document.getElementById('active-workspace');select.innerHTML=options;select.value=activeWorkspaceId;
 var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});var automationEnabled=Boolean(workspace&&workspace.automationEnabled!==false);var automationButton=document.getElementById('automation-toggle');automationButton.disabled=!workspace||automationBusy;automationButton.setAttribute('aria-checked',String(automationEnabled));document.getElementById('automation-label').textContent=automationBusy?'正在更新…':!workspace?'AI 自动读取日志：未配置':automationEnabled?'AI 自动读取日志：已开启':'AI 自动读取日志：已暂停';var projects=workspace?(workspace.repositories||[]):[];
 var sources=dataSources.filter(function(source){return source.workspaceId===activeWorkspaceId});var tasks=(state.tasks||[]).filter(function(task){return task.workspaceId===activeWorkspaceId});
@@ -121,7 +121,7 @@ document.getElementById('stat-approvals').textContent=scopedSummary?scopedSummar
 document.getElementById('stat-errors').textContent=scopedSummary?scopedSummary.errorCount:'—';
 document.getElementById('activity').innerHTML=tasks.slice(0,5).map(function(task){return '<div class="timeline-item"><span class="timeline-dot" aria-hidden="true"></span><div><strong>'+esc(task.title)+'</strong><p>'+esc(task.statusLabel)+' · '+esc(formatTime(task.lastSeenAt))+'</p></div></div>'}).join('')||'<p class="muted">暂无调查活动</p>';
 var checkoutLabels={READY:'已检出',DIRTY:'有本地修改',FAILED:'检出失败',OCCUPIED:'使用中',INITIALIZING:'待检出'};
-document.getElementById('project-table').innerHTML='<div class="row head"><span>项目</span><span>所属 Workspace</span><span>代码状态</span></div>'+projects.map(function(p){return '<div class="row"><strong>'+esc(p.pathWithNamespace.split('/').pop())+'</strong><span class="muted" title="'+esc(p.checkoutPath||'')+'">'+esc(workspace.group)+'</span><span class="status '+(p.status==='READY'?'ok':'warn')+'">'+esc(checkoutLabels[p.status]||'待检出')+'</span></div>'}).join('');
+document.getElementById('project-table').innerHTML='<div class="row head"><span>项目</span><span>所属 Workspace</span><span>代码状态</span></div>'+projects.map(function(p){return '<div class="row"><strong>'+esc(p.pathWithNamespace.split('/').pop())+'</strong><span class="muted" title="'+esc(p.checkoutPath||'')+'">'+esc(workspaceLabel(workspace))+'</span><span class="status '+(p.status==='READY'?'ok':'warn')+'">'+esc(checkoutLabels[p.status]||'待检出')+'</span></div>'}).join('');
 updateRetryControl();
 var visibleTasks=tasks;
 if(taskFilter==='open')visibleTasks=tasks.filter(function(t){return !['VERIFIED','CLOSED','FAILED'].includes(t.status)});
@@ -129,6 +129,8 @@ if(taskFilter==='completed')visibleTasks=(state.completedTasks||[]).filter(funct
 document.getElementById('task-count').textContent=visibleTasks.length+' 个任务 · 展示最近 100 条，按日志发生时间排列';
 document.getElementById('task-list').innerHTML=visibleTasks.map(function(t){var log=t.logEvidence||{};var content=log.content&&typeof log.content==='object'?log.content:{};return '<article class="task-card" data-task="'+esc(t.id)+'" role="button" tabindex="0" aria-label="查看调查详情：'+esc(t.title)+'"><div class="task-card-head"><span class="status" data-state="'+esc(t.status)+'">'+esc(t.statusLabel)+'</span><span class="muted">高优先级</span></div><h4>'+esc(t.title)+'</h4><div class="task-project">'+esc(log.service||content.service||'未记录服务')+' · '+esc(log.component||content.component||'未定位组件')+'</div><div class="task-project">'+esc(taskOrigin(t))+'</div><div class="task-project">'+esc((log.level||content.level)?'日志等级 '+(log.level||content.level):'')+esc((log.status||content.status)?' · HTTP '+(log.status||content.status):'')+'</div><p class="log-preview">'+esc(log.msg||log.message||content.msg||content.message||t.title)+'</p><div class="task-meta"><span>错误日志 '+esc(t.occurrenceCount||1)+' 条 · 请求 '+esc(t.requestCount||1)+' 次</span><span>最近发生 '+esc(formatTime(t.lastSeenAt||t.detectedAt||t.updatedAt))+'</span><span>任务 '+esc(t.id.slice(0,8))+'</span></div><span class="button" aria-hidden="true">查看调查详情</span></article>'}).join('')||'<div class="empty">'+(!activeWorkspaceId?'请先新建并完成 Workspace。':taskFilter==='completed'?(state.completedTasks?'当前没有已完成的调查任务。':'正在读取已完成的调查任务…'):taskFilter==='open'?'当前没有进行中的调查任务。':'当前 Workspace 暂无错误任务。可查看检测状态，或补查启用前的历史日志。')+'</div>';
 document.getElementById('approval-list').innerHTML=tasks.filter(function(t){return t.status==='AWAITING_APPROVAL' && !t.approved}).map(function(t){return '<div class="workspace"><div><div class="workspace-name">'+esc(t.id)+' · '+esc(t.title)+'</div><div class="workspace-meta">根因分析已完成，建议修改 '+esc(t.file)+'</div></div><button class="button primary" data-approve="'+esc(t.id)+'" '+(t.projectId && (t.repositories||[]).length?'':'disabled')+'>' + (t.projectId && (t.repositories||[]).length?'批准修复':'待逐仓修复支持') + '</button></div>'}).join('')||'<div class="empty">当前没有待审批修复</div>';
+if(nameEditor&&nameEditor.id!==activeWorkspaceId)closeNameEditor();
+showNameEditor();
 if(typeof workspaceDesigner!=='undefined')workspaceDesigner.render(state,activeWorkspaceId);
 updateGlobalTitle(location.hash.slice(1));
 document.querySelectorAll('#task-list [data-task]').forEach(function(b){function openTask(){var dialog=document.getElementById('task-detail');dialog.dataset.task=b.dataset.task;detailTask=null;updateRetryControl();document.getElementById('task-detail-id').textContent='任务 ID：'+b.dataset.task;document.getElementById('task-detail-meta').textContent='正在读取任务详情…';document.getElementById('task-detail-logs').textContent='正在读取错误日志…';document.getElementById('task-context-logs').textContent='';document.getElementById('task-detail-content').textContent='正在读取调查结论…';if(!dialog.open)dialog.showModal();fetch('/api/tasks/'+encodeURIComponent(b.dataset.task)).then(function(r){return r.json().then(function(data){if(!r.ok)throw new Error(data.message||'无法读取任务详情');return data})}).then(function(data){if(dialog.open&&dialog.dataset.task===data.id)renderTaskDetail(data)}).catch(function(error){if(dialog.open&&dialog.dataset.task===b.dataset.task)document.getElementById('task-detail-content').textContent=error.message})}b.addEventListener('click',openTask);b.addEventListener('keydown',function(event){if(event.key==='Enter'||event.key===' '){event.preventDefault();openTask()}})});document.querySelectorAll('[data-approve]').forEach(function(b){b.addEventListener('click',function(){approve(b.dataset.approve)})});
@@ -159,7 +161,55 @@ document.getElementById('task-detail-content').textContent=versionLines.join('\n
 }
 function approve(id){fetch('/api/tasks/'+encodeURIComponent(id)+'/approve',{method:'POST'}).then(function(r){return r.json()}).then(function(data){toast(data.message||'审批已提交');return refreshState()}).catch(function(){toast('审批请求失败，请检查服务端')})}
 function formatTime(value){if(value===null||value===undefined||value==='')return '暂无';var date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('zh-CN',{hour12:false}):'暂无'}
-function switchWorkspace(id){if(historyBusy)return;moveSourcePanel(false);activeWorkspaceId=id;monitorSourceId='';try{localStorage.setItem('qolmesgpt-workspace',id)}catch{}if(document.getElementById('task-detail').open)document.getElementById('task-detail').close();document.getElementById('history-panel').hidden=true;if(location.hash==='#approvals')setView('projects');workspaceDesigner.showCreate(false);render(currentState,id);var selected=groupWorkspaces.find(function(item){return item.id===id});if(selected){var feedback=document.getElementById('workspace-opened-feedback');feedback.textContent='已打开 Workspace 详情：'+selected.group;feedback.hidden=false}refreshState()}
+var nameForm=document.getElementById('workspace-name-form'),nameInput=document.getElementById('workspace-name-input'),nameEdit=document.getElementById('edit-workspace-name'),nameError=document.getElementById('workspace-name-error');
+var nameEditor=null;
+function showNameEditor(){
+  nameForm.hidden=!nameEditor;
+  nameEdit.hidden=Boolean(nameEditor)||!activeWorkspaceId;
+  document.getElementById('workspace-detail-name').hidden=Boolean(nameEditor);
+  var saving=Boolean(nameEditor&&nameEditor.saving);
+  nameInput.disabled=saving;
+  document.getElementById('save-workspace-name').disabled=saving;
+  document.getElementById('cancel-workspace-name').disabled=saving;
+}
+function closeNameEditor(){
+  nameEditor=null;
+  nameError.textContent='';
+  showNameEditor();
+}
+nameEdit.addEventListener('click',function(){
+  var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});
+  if(!workspace)return;
+  nameEditor={id:workspace.id,saving:false};
+  nameInput.value=workspaceLabel(workspace);
+  showNameEditor();
+  nameInput.focus();
+});
+function cancelRename(){if(nameEditor&&!nameEditor.saving){closeNameEditor();nameEdit.focus()}}
+document.getElementById('cancel-workspace-name').addEventListener('click',cancelRename);
+nameInput.addEventListener('keydown',function(event){if(event.key==='Escape'){event.preventDefault();cancelRename()}});
+nameForm.addEventListener('submit',async function(event){
+  event.preventDefault();
+  var editor=nameEditor;
+  if(!editor||editor.saving)return;
+  var value=nameInput.value.trim();
+  if(!value){nameError.textContent='请输入 Workspace 名称。';nameInput.focus();return}
+  editor.saving=true;
+  nameError.textContent='';
+  showNameEditor();
+  try{
+    var response=await fetch('/api/workspaces/'+encodeURIComponent(editor.id)+'/name',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({displayName:value})});
+    var result=await response.json();
+    if(!response.ok)throw new Error(result.message||'保存名称失败');
+    var workspace=groupWorkspaces.find(function(w){return w.id===editor.id});
+    if(workspace)workspace.displayName=result.displayName;
+    if(editor===nameEditor){closeNameEditor();nameEdit.focus();document.getElementById('workspace-opened-feedback').hidden=true}
+    refreshPromise=null;
+    render(currentState);
+    refreshState();
+  }catch(error){if(editor===nameEditor){editor.saving=false;showNameEditor();nameError.textContent=error.message;nameInput.focus()}}
+});
+function switchWorkspace(id){if(historyBusy)return;moveSourcePanel(false);activeWorkspaceId=id;monitorSourceId='';try{localStorage.setItem('qolmesgpt-workspace',id)}catch{}if(document.getElementById('task-detail').open)document.getElementById('task-detail').close();document.getElementById('history-panel').hidden=true;if(location.hash==='#approvals')setView('projects');workspaceDesigner.showCreate(false);render(currentState,id);var selected=groupWorkspaces.find(function(item){return item.id===id});if(selected){var feedback=document.getElementById('workspace-opened-feedback');feedback.textContent='已打开 Workspace 详情：'+workspaceLabel(selected);feedback.hidden=false}refreshState()}
 document.getElementById('active-workspace').addEventListener('change',function(){switchWorkspace(this.value)});
 document.getElementById('automation-toggle').addEventListener('click',async function(){
 if(automationBusy||!activeWorkspaceId)return;var workspace=groupWorkspaces.find(function(item){return item.id===activeWorkspaceId});if(!workspace)return;var workspaceId=workspace.id;automationBusy=true;render(currentState);
@@ -230,7 +280,7 @@ function showCreationStep(workspace){
   logStep.hidden=!workspace;
   logStep.dataset.workspaceId=workspace?workspace.id:'';
   var title=document.getElementById('workspace-create-title');
-  title.textContent=workspace?'第二步：配置日志数据源 · '+workspace.group:'第一步：连接 GitLab';
+  title.textContent=workspace?'第二步：配置日志数据源 · '+workspaceLabel(workspace):'第一步：连接 GitLab';
   moveSourcePanel(Boolean(workspace));
   if(workspace)sharedSources.reload();
   title.focus();
@@ -256,7 +306,7 @@ request.catch(function(error){workspaceMessage(error.message,'error')}).finally(
 function createWorkspace(){
 if(workspaceBusy||connectionBusy||inLogSetup())return;var group=document.getElementById('gitlab-group').value;if(!gitlabConnectionId||!group){workspaceMessage('请先连接 GitLab 并选择 Group。','error');return}
 workspaceBusy=true;workspaceControls();document.getElementById('create-workspace').textContent='正在同步仓库…';workspaceMessage('正在建立 Workspace 并同步仓库，请稍候…','progress');var workspaceId;
-fetch('/api/workspaces',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connectionId:gitlabConnectionId,groupId:group})}).then(jsonResponse).then(function(data){workspaceId=data.workspace.id;return fetch('/api/state').then(jsonResponse).then(function(state){return {workspaceId:workspaceId,state:state}})}).then(function(result){var created=(result.state.workspaces||[]).find(function(item){return item.id===result.workspaceId});if(!created||created.status!=='READY'){render(result.state);throw new Error(created&&created.errorMessage?created.errorMessage:'Workspace 仓库同步尚未完成，请检查仓库状态后重试')}render(result.state,result.workspaceId);setView('projects');workspaceDesigner.showCreate(true);document.getElementById('gitlab-pat').value='';showCreationStep(created);toast(created.group+' 已就绪，'+created.repositories.length+' 个仓库已同步')}).catch(function(error){workspaceMessage(error.message,'error')}).finally(function(){workspaceBusy=false;workspaceControls();document.getElementById('create-workspace').textContent='建立并继续'});
+fetch('/api/workspaces',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connectionId:gitlabConnectionId,groupId:group})}).then(jsonResponse).then(function(data){workspaceId=data.workspace.id;return fetch('/api/state').then(jsonResponse).then(function(state){return {workspaceId:workspaceId,state:state}})}).then(function(result){var created=(result.state.workspaces||[]).find(function(item){return item.id===result.workspaceId});if(!created||created.status!=='READY'){render(result.state);throw new Error(created&&created.errorMessage?created.errorMessage:'Workspace 仓库同步尚未完成，请检查仓库状态后重试')}render(result.state,result.workspaceId);setView('projects');workspaceDesigner.showCreate(true);document.getElementById('gitlab-pat').value='';showCreationStep(created);toast(workspaceLabel(created)+' 已就绪，'+created.repositories.length+' 个仓库已同步')}).catch(function(error){workspaceMessage(error.message,'error')}).finally(function(){workspaceBusy=false;workspaceControls();document.getElementById('create-workspace').textContent='建立并继续'});
 }
 
 document.getElementById('retry-investigation').addEventListener('click',async function(){var id=document.getElementById('task-detail').dataset.task;if(!id||this.disabled)return;retryingTask=id;updateRetryControl();try{var response=await fetch('/api/tasks/'+encodeURIComponent(id)+'/investigate',{method:'POST'});var data=await response.json();if(!response.ok)throw new Error(data.message||'重新调查失败');toast(data.message);if(document.getElementById('task-detail').dataset.task===id)detailTask=null;await refreshState()}catch(error){toast(error.message)}finally{retryingTask=null;updateRetryControl()}});document.getElementById('close-task-detail').addEventListener('click',function(){document.getElementById('task-detail').close()});document.getElementById('create-workspace').addEventListener('click',createWorkspace);

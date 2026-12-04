@@ -99,6 +99,11 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
         state = { ...state, workspaces: state.workspaces.map((workspace) => workspace.id === id ? { ...workspace, automationEnabled: enabled } : workspace) };
         return response({ automationEnabled: enabled, message: enabled ? "已开启" : "已暂停" });
       }
+      if (url.endsWith("/name") && options.method === "PATCH") {
+        const displayName = JSON.parse(options.body).displayName;
+        state = { ...state, workspaces: state.workspaces.map(w => w.id === url.split("/")[3] ? {...w, displayName} : w) };
+        return response({displayName});
+      }
       if (url.endsWith("/repository-groups")) return response({ version: 0, connectionId: "connection", nodes: [] });
       if (url === "/api/workspaces") { createCalls++; return new Promise((resolve) => { pendingCreate = resolve; }); }
       if (url.includes("/log-sources") || url.includes("/sls-connections")) {
@@ -657,4 +662,28 @@ test("the workbench toolbar and rail retain their active view after data refresh
   ui.elements.get("workspace-tab-designer").click();
   await ui.tick();
   assert.equal(ui.elements.get("page-title").textContent, "仓库设计器 · acme/second");
+});
+
+test("workspace rename preserves drafts across refresh and updates every workspace label", async () => {
+  const ui = await openPage([workspace("first"), workspace("second")]);
+  const el = id => ui.elements.get(id);
+  el("edit-workspace-name").click();
+  const input = el("workspace-name-input");
+  assert.equal(input.value, "acme/first");
+  input.input("新名称");
+  await ui.tick();
+  assert.equal(input.value, "新名称");
+  input.dispatch("keydown", {key: "Escape"});
+  assert.equal(el("workspace-name-form").hidden, true);
+  assert.equal(el("workspace-detail-name").textContent, "acme/first");
+
+  el("edit-workspace-name").click();
+  input.input("交易平台");
+  el("workspace-name-form").dispatch("submit");
+  await ui.tick();
+  assert.equal(el("workspace-detail-name").textContent, "交易平台");
+  for (const id of ["workspace-choices", "active-workspace", "project-table"]) assert.match(el(id).innerHTML, /交易平台/);
+  assert.match(el("page-title").textContent, /交易平台/);
+  ui.workspaceChoices[1].click();
+  assert.equal(el("workspace-detail-name").textContent, "acme/second");
 });

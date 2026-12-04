@@ -95,7 +95,7 @@ async function listTasks(runtime: Awaited<ReturnType<typeof getWebRuntime>>, wor
     where: { mergedIntoTaskId: null, ...(completed ? { status: { in: ["VERIFIED", "CLOSED"] } } : {}), ...(workspaceId ? { workspaceId } : {}), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
     orderBy: [{ lastSeenAt: "desc" }, { id: "desc" }],
     take: 100,
-    include: { project: { select: { id: true, pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { id: true, pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, approvedAt: true }, take: 1 } },
+    include: { project: { select: { id: true, pathWithNamespace: true } }, workspace: { select: { displayName: true, group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { id: true, pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, approvedAt: true }, take: 1 } },
   });
   return tasks.map((task) => {
     const approval = task.approvals[0];
@@ -110,7 +110,7 @@ async function listTasks(runtime: Awaited<ReturnType<typeof getWebRuntime>>, wor
       detectedAt: task.errorEvent.sourceTimestamp.toISOString(),
       logEvidence: task.errorEvent.logEvidenceJson,
       projectId: task.projectId,
-      project: task.project?.pathWithNamespace ?? task.workspace?.group.fullPath ?? "Group Workspace",
+      project: task.project?.pathWithNamespace ?? task.workspace?.displayName ?? task.workspace?.group.fullPath ?? "Group Workspace",
       repositories: task.repositories.map(({ project }) => project.pathWithNamespace),
       title: (() => {
         const log = (task.errorEvent.logEvidenceJson ?? {}) as Record<string, unknown>;
@@ -186,6 +186,7 @@ async function statePayload(workspaceId?: string, includeCompleted = false) {
       id: workspace.id,
       connectionId: workspace.group.connectionId,
       group: workspace.group.fullPath,
+      displayName: workspace.displayName,
       automationEnabled: workspace.automationEnabled,
       status: workspace.status,
       relativePath: workspace.relativePath,
@@ -275,6 +276,23 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       if (req.method === "GET" && repositoryPath[2] === "repository-catalog") { sendJson(res, 200, await service.catalog(runtime.userId, id, url.searchParams.get("groupId") ?? "", Number(url.searchParams.get("page") ?? 1))); return; }
       if (req.method === "GET" && repositoryPath[2] === "repository-branches") { sendJson(res, 200, await service.branches(runtime.userId, id, url.searchParams.get("projectId") ?? "", Number(url.searchParams.get("page") ?? 1))); return; }
     }
+    const namePath = req.method === "PATCH" && url.pathname.match(/^\/api\/workspaces\/([0-9a-f-]{36})\/name$/i);
+    if (namePath) {
+      const { displayName } = await readBody(req);
+      const name = typeof displayName === "string" ? displayName.trim() : "";
+      if (!name || name.length > 100 || /[\u0000-\u001f\u007f]/.test(name)) {
+        sendJson(res, 400, { message: "请输入 1 至 100 个字符的单行 Workspace 名称。" });
+        return;
+      }
+      const runtime = await getWebRuntime();
+      const result = await runtime.prisma.groupWorkspace.updateMany({
+        where: { id: namePath[1]!, group: { connection: { userId: runtime.userId, status: "ACTIVE" } } },
+        data: { displayName: name },
+      });
+      if (!result.count) { sendJson(res, 404, { message: "找不到可编辑的 Workspace。" }); return; }
+      sendJson(res, 200, { displayName: name });
+      return;
+    }
     const automationPath = req.method === "POST" && url.pathname.match(/^\/api\/workspaces\/([^/]+)\/automation$/);
     if (automationPath) {
       const runtime = await getWebRuntime();
@@ -322,12 +340,12 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const runtime = await getWebRuntime();
       const task = await runtime.prisma.investigationTask.findFirst({
         where: { id: decodeURIComponent(taskDetail[1]!), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
-        include: { events: { orderBy: { sourceTimestamp: "asc" }, take: 100, select: { sourceTimestamp: true, logEvidenceJson: true, traceId: true, requestId: true, dataSourceConnectionId: true, originProjectId: true, originProject: { select: { pathWithNamespace: true } } } }, project: { select: { pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, groupRoleAtApproval: true, approvedAt: true } }, repairRuns: { include: { mergeRequest: true } } },
+        include: { events: { orderBy: { sourceTimestamp: "asc" }, take: 100, select: { sourceTimestamp: true, logEvidenceJson: true, traceId: true, requestId: true, dataSourceConnectionId: true, originProjectId: true, originProject: { select: { pathWithNamespace: true } } } }, project: { select: { pathWithNamespace: true } }, workspace: { select: { displayName: true, group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, groupRoleAtApproval: true, approvedAt: true } }, repairRuns: { include: { mergeRequest: true } } },
       });
       if (!task) { sendJson(res, 404, { message: "任务不存在" }); return; }
       sendJson(res, 200, {
         id: task.id,
-        project: task.project?.pathWithNamespace ?? task.workspace?.group.fullPath ?? "Group Workspace",
+        project: task.project?.pathWithNamespace ?? task.workspace?.displayName ?? task.workspace?.group.fullPath ?? "Group Workspace",
         repositories: task.repositories.map(({ project }) => project.pathWithNamespace),
         status: task.status,
         priority: task.priority,

@@ -144,7 +144,7 @@ test("shared stream migration keeps configured consumers and evidence and fences
     const user = await p.user.create({ data: { authSubject: randomUUID() } });
     const connection = await p.gitLabConnection.create({ data: { userId: user.id, instanceUrl: "https://git.example", authType: "PAT", accessTokenCiphertext: "x", credentialKeyVersion: "v1" } });
     const group = await p.gitLabGroup.create({ data: { connectionId: connection.id, externalGroupId: "1", fullPath: "root" } });
-    const workspace = await p.groupWorkspace.create({ data: { groupId: group.id, relativePath: "root", status: "READY", automationEnabled: false } });
+    const workspace = await p.groupWorkspace.create({ data: { groupId: group.id, relativePath: "root", status: "READY", automationEnabled: false }, select: { id: true } });
     const repo = await p.project.create({ data: { connectionId: connection.id, groupId: group.id, externalProjectId: "p", pathWithNamespace: "root/p", defaultBranch: "main", createdByUserId: user.id } });
     await p.workspaceRepository.create({ data: { workspaceId: workspace.id, projectId: repo.id }, select: { projectId: true } });
     const start = new Date("2025-01-01T00:00:00Z");
@@ -206,7 +206,7 @@ test("shared stream migration keeps configured consumers and evidence and fences
     assert.equal(only.streamKey, "telemetry/legacy");
     assert.equal(only.status, "FAILED");
     assert.equal(only.slsConnectionId, null);
-    assert.equal((await p.groupWorkspace.findUniqueOrThrow({ where: { id: workspace.id } })).automationEnabled, false);
+    assert.equal((await p.groupWorkspace.findUniqueOrThrow({ where: { id: workspace.id }, select: { automationEnabled: true } })).automationEnabled, false);
     await assert.rejects(p.dataSourceConnection.update({ where: { id: duplicate.id }, data: { status: "ENABLED" } }));
     await assert.rejects(p.dataSourceConnection.update({ where: { id: duplicate.id }, data: { status: "ENABLED", streamKey: "telemetry/fake" } }));
     await assert.rejects(p.dataSourceConnection.update({ where: { id: duplicate.id }, data: { status: "ENABLED", streamKey: "telemetry/orders" } }));

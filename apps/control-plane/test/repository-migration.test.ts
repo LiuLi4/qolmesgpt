@@ -19,7 +19,7 @@ test("repository migration backfills owning Group nodes and default branches wit
   for(const statement of sql.split(";").map(s=>s.trim()).filter(Boolean))await p.$executeRawUnsafe(statement);
   const link=await p.workspaceRepository.findUniqueOrThrow({where:{workspaceId_projectId:{workspaceId:wId,projectId}},select:{investigationBranch:true,repositoryGroup:true}});
   assert.equal(link.investigationBranch,"dev");assert.equal(link.repositoryGroup?.externalGroupId,"root");assert.equal(link.repositoryGroup?.workspaceId,wId);
-  assert.equal((await p.groupWorkspace.findUniqueOrThrow({where:{id:wId}})).automationEnabled,false);
+  assert.equal((await p.groupWorkspace.findUniqueOrThrow({where:{id:wId},select:{automationEnabled:true}})).automationEnabled,false);
   assert.equal(await p.errorEvent.count(),0);
  }finally{await db.close()}
 });

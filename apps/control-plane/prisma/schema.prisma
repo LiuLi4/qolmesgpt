@@ -391,6 +391,7 @@ model OutboxMessage {
 }
 
 model GroupWorkspace {
+  displayName   String? @db.VarChar(100)
   slsConnections SlsProjectConnection[]
   repositoryConfigVersion Int @default(0)
   repositoryConfigManaged Boolean @default(false)

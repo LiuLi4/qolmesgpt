@@ -48,7 +48,20 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
    assert.equal(response.status,200);
    return response.json();
  }
+ const rename=(name)=>fetch(endpoint+'/name',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({displayName:name})});
+ for(const name of [null,'  ','a'.repeat(101),'a\nb']) assert.equal((await rename(name)).status,400);
+ assert.equal((await rename('  交易平台  ')).status,200);
+ const owner=runtime.userId;
+ try {
+   runtime.userId=(await db.prisma.user.create({data:{authSubject:'rename-outsider'}})).id;
+   assert.equal((await rename('越权改名')).status,404);
+ } finally { runtime.userId=owner; }
  const firstState=await state(workspace.id);
+ const renamed=firstState.workspaces.find(w=>w.id===workspace.id);
+ assert.equal(renamed.displayName,'交易平台');
+ assert.equal(renamed.group,'group');
+ assert.equal(renamed.relativePath,'w');
+ assert.equal(firstState.workspaces.find(w=>w.id===otherWorkspace.id).displayName,null);
  assert.equal(firstState.workspaces.find(w=>w.id===workspace.id).repositories[0].status,"READY");
  assert.equal(firstState.workspaces.find(w=>w.id===otherWorkspace.id).repositories[0].checkoutPath,null);
  assert.deepEqual(firstState.sources.map(item=>item.id),[source.id]);
