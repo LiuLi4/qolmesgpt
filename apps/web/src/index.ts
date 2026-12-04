@@ -1,3 +1,4 @@
+import { isTaskFilter, taskFilters, type TaskFilter } from "./task-filters.js";
 import { handleWorkspaceLogSources } from "./workspace-log-sources.js";
 import { logSourceName } from "./shared-sources.js";
 import { defaultSlsErrorRules, SlsRequestError, WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
@@ -90,9 +91,9 @@ function identificationReason(task: { status: string; investigationResultJson: u
   return task.status === "PENDING_IDENTIFICATION" && typeof result?.identificationReason === "string" ? result.identificationReason : null;
 }
 
-async function listTasks(runtime: Awaited<ReturnType<typeof getWebRuntime>>, workspaceId?: string, completed = false) {
+async function listTasks(runtime: Awaited<ReturnType<typeof getWebRuntime>>, workspaceId?: string, filter?: TaskFilter) {
   const tasks = await runtime.prisma.investigationTask.findMany({
-    where: { mergedIntoTaskId: null, ...(completed ? { status: { in: ["VERIFIED", "CLOSED"] } } : {}), ...(workspaceId ? { workspaceId } : {}), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
+    where: { mergedIntoTaskId: null, ...(filter ? { status: { in: [...taskFilters[filter].statuses] } } : {}), ...(workspaceId ? { workspaceId } : {}), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
     orderBy: [{ lastSeenAt: "desc" }, { id: "desc" }],
     take: 100,
     include: { project: { select: { id: true, pathWithNamespace: true } }, workspace: { select: { displayName: true, group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { id: true, pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, approvedAt: true }, take: 1 } },
@@ -126,7 +127,7 @@ async function listTasks(runtime: Awaited<ReturnType<typeof getWebRuntime>>, wor
   });
 }
 
-async function statePayload(workspaceId?: string, includeCompleted = false) {
+async function statePayload(workspaceId?: string, filter?: TaskFilter) {
   const runtime = await getWebRuntime();
   const projects = await runtime.prisma.project.findMany({
     where: { createdByUserId: runtime.userId },
@@ -138,9 +139,9 @@ async function statePayload(workspaceId?: string, includeCompleted = false) {
     include: { group: true, repositories: { where: { active: true }, include: { project: true } }, dataSources: { where: { type: "ALIYUN_SLS", streamKey: { not: null } }, include: { consumerState: true } } },
     orderBy: { updatedAt: "desc" },
   });
-  const [tasks, completedTasks] = await Promise.all([
+  const [tasks, filteredTasks] = await Promise.all([
     listTasks(runtime, workspaceId),
-    includeCompleted && workspaceId ? listTasks(runtime, workspaceId, true) : undefined,
+    filter && workspaceId ? listTasks(runtime, workspaceId, filter) : undefined,
   ]);
   const sources = groupWorkspaces.filter(workspace => !workspaceId || workspace.id === workspaceId).flatMap(workspace => workspace.dataSources.map(source => {
     const config = source.configJson as Record<string, unknown>;
@@ -201,7 +202,7 @@ async function statePayload(workspaceId?: string, includeCompleted = false) {
     })),
     sources,
     tasks,
-    ...(completedTasks ? { completedTasks } : {}),
+    ...(filteredTasks ? { [filter + "Tasks"]: filteredTasks } : {}),
     errorCount, overview,
     real: true,
   };
@@ -260,7 +261,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   try {
     if (req.method === "GET" && url.pathname === "/api/state") {
       res.setHeader("X-Preview-Version", previewVersion);
-      sendJson(res, 200, await statePayload(url.searchParams.get("workspaceId") || undefined, url.searchParams.get("taskFilter") === "completed"));
+      const filter = url.searchParams.get("taskFilter");
+      sendJson(res, 200, await statePayload(url.searchParams.get("workspaceId") || undefined, isTaskFilter(filter) ? filter : undefined));
       return;
     }
     if (await handleWorkspaceLogSources(req, res, url, readBody, sendJson)) return;

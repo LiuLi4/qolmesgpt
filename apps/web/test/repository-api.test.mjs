@@ -101,11 +101,14 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
  await db.prisma.investigationTask.update({where:{id:verified.id},data:{lastSeenAt:new Date(1000)}});
  await db.prisma.investigationTask.update({where:{id:closed.id},data:{lastSeenAt:new Date(2000)}});
  await createTask('failed',repo.id,'FAILED');
+ const approval = await createTask('needs-approval',repo.id,'AWAITING_APPROVAL');
+ const running = await createTask('investigating',repo.id,'INVESTIGATING');
+ const repairing = await createTask('repairing',repo.id,'REPAIRING');
+ await db.prisma.investigationTask.updateMany({where:{id:{in:[approval.id,running.id,repairing.id]}},data:{lastSeenAt:new Date(3000)}});
  const events = Array.from({length:100},(_,i)=>({id:randomUUID(),dataSourceConnectionId:source.id,
    sourcePositionKey:'new-'+i,sourceTimestamp:now,logEvidenceJson:{},fingerprint:'new-'+i}));
  await db.prisma.errorEvent.createMany({data:events});
  await db.prisma.investigationTask.createMany({data:events.map(event=>({errorEventId:event.id,workspaceId:workspace.id}))});
- await createTask('needs-approval',repo.id,'AWAITING_APPROVAL');
  const filtered = await state(workspace.id,'completed');
  assert.equal(filtered.overview.pendingApprovals,1);
  assert.equal(filtered.overview.workspaceId,workspace.id);
@@ -115,6 +118,12 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
  assert.ok(filtered.tasks.every(t=>t.id!==closed.id && t.id!==verified.id));
  assert.deepEqual(filtered.completedTasks.map(t=>t.id),[closed.id,verified.id]);
  assert.deepEqual((await state(otherWorkspace.id,'completed')).completedTasks,[]);
+ const queued = (await state(workspace.id,'pending')).pendingTasks;
+ assert.equal(queued.length,100);
+ assert.ok(queued.every(t=>t.status==='INVESTIGATION_PENDING'));
+ assert.deepEqual(new Set((await state(workspace.id,'open')).openTasks.map(t=>t.id)),new Set([running.id,repairing.id]));
+ assert.deepEqual((await state(workspace.id,'approval')).approvalTasks.map(t=>t.id),[approval.id]);
+ assert.deepEqual((await state(otherWorkspace.id,'approval')).approvalTasks,[]);
 
  await runtime.prisma.groupWorkspace.update({where:{id:workspace.id},data:{automationEnabled:true}});
  const {PrismaSlsDetectionStore} = await import('@qolmesgpt/control-plane');

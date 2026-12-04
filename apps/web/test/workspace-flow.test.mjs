@@ -87,8 +87,10 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
         const params = new URLSearchParams(url.split("?")[1]);
         const scope = params.get("workspaceId");
         const overview = scope ? {workspaceId:scope,errorCount:scope==="second"?17:2,pendingApprovals:scope==="second"?3:1} : null;
-        if (params.get("taskFilter") === "completed") {
-          return response({ ...state, overview, completedTasks: state.tasks.filter(t => t.workspaceId === params.get("workspaceId") && ["CLOSED","VERIFIED"].includes(t.status)) });
+        const filter = params.get("taskFilter");
+        const statuses = {pending:["INVESTIGATION_PENDING"], open:["INVESTIGATING","REPAIRING"], approval:["AWAITING_APPROVAL"], completed:["CLOSED","VERIFIED"]};
+        if (statuses[filter]) {
+          return response({ ...state, overview, [filter+"Tasks"]: state.tasks.filter(t => t.workspaceId === scope && statuses[filter].includes(t.status)) });
         }
         return response({ ...state, overview });
       }
@@ -263,11 +265,22 @@ test("workspace switching scopes task cards, the open filter works, and polling 
   await setImmediate();
   assert.match(ui.elements.get("task-list").innerHTML, /second-error/);
   assert.doesNotMatch(ui.elements.get("task-list").innerHTML, /first-error/);
+  ui.elements.get("filter-pending").click();
+  await setImmediate();
+  assert.deepEqual(ui.taskCards.map(card => card.dataset.task), ["second-error"]);
   ui.elements.get("filter-open").click();
-  assert.doesNotMatch(ui.elements.get("task-list").innerHTML, /second-closed/);
-  ui.update({ tasks: [task("new-error", "second")] });
+  await setImmediate();
+  assert.equal(ui.taskCards.length, 0);
+  ui.update({ tasks: [task("new-error", "second", "INVESTIGATING")] });
   await ui.tick();
   assert.match(ui.elements.get("task-list").innerHTML, /new-error/);
+  ui.elements.get("filter-approval").click();
+  await setImmediate();
+  assert.equal(ui.taskCards.length, 0);
+  ui.update({tasks: [task("approved-next", "second", "AWAITING_APPROVAL"), task("waiting", "second")]});
+  await ui.tick();
+  assert.deepEqual(ui.taskCards.map(card => card.dataset.task), ["approved-next"]);
+  assert.equal(ui.elements.get("filter-approval")["aria-pressed"], "true");
   assert.ok(ui.stateCalls >= 3);
   assert.doesNotMatch(page, /data-view="tasks"/);
   assert.doesNotMatch(page, /id="workspace-list"/);
