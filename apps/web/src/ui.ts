@@ -72,7 +72,11 @@ ${workspaceRail}
 <div class="field"><label for="rule-keywords">错误关键词（每行一个）</label><textarea id="rule-keywords" rows="4"></textarea></div>
 <div class="field"><label for="rule-ignore">关键词匹配时忽略的短语（每行一个）</label><textarea id="rule-ignore" rows="2" placeholder="例如 failed=0"></textarea></div>
 <p class="muted">级别、状态码或关键词满足任一项即判为错误。忽略短语仅从关键词匹配文本中移除。</p>
-<p id="rules-error" role="alert"></p><div class="toolbar"><button class="button primary" type="submit" id="save-error-rules">保存规则</button><button class="button" type="button" id="cancel-error-rules">取消</button></div></form></dialog><div id="workspace-monitor" role="status" aria-live="polite">正在加载检测状态…</div><div class="toolbar" style="margin-top:16px"><button class="button ghost" id="view-sls-tasks">查看调查任务</button><button class="button ghost" id="show-history">补查历史日志</button></div><div class="repository-list"><h4 class="recent-log-title">最近一批日志</h4><p class="log-storage-note muted">原始日志保留在阿里云 SLS；错误日志与调查结果保存到系统数据库。此处展示最近一批最多 5 条日志预览，每 5 秒更新。</p><div id="recent-logs" class="recent-logs"></div></div><div id="history-panel" hidden><p class="muted">首次消费从启用时间开始。补查会为指定时间范围内的错误生成任务，并按日志位置去重；单次最多 24 小时。</p><div class="form-grid"><div class="field"><label for="history-from">开始时间（本地时间）</label><input id="history-from" type="datetime-local" /></div><div class="field"><label for="history-to">结束时间（本地时间）</label><input id="history-to" type="datetime-local" /></div></div><div class="toolbar" style="margin-top:16px"><button class="button" id="run-history">开始补查</button><span id="history-result" role="status" aria-live="polite"></span></div></div></div></div></section><div id="workspace-activity" hidden><div class="workspace-header"><div><h3>调查任务</h3><p id="task-count">正在加载任务…</p></div><div class="toolbar"><button class="button" id="filter-all" aria-pressed="true">全部</button>${Object.entries(taskFilters).map(([key, { label }]) => `<button class="button ghost" id="filter-${key}" aria-pressed="false">${label}</button>`).join("")}</div></div><div id="task-list" class="task-grid"></div><dialog class="workspace-dialog task-detail-dialog" id="task-detail" aria-labelledby="task-detail-title" aria-describedby="task-detail-id"><div class="section-title task-detail-header"><div><h3 id="task-detail-title">调查详情</h3><p id="task-detail-id" class="task-detail-id"></p></div><button class="button ghost" id="close-task-detail" aria-label="关闭调查详情">关闭</button></div><div class="task-detail-toolbar"><p id="task-detail-meta" class="muted"></p><button class="button" id="retry-investigation">重新调查</button></div><div class="task-detail-layout"><section class="task-detail-pane" aria-labelledby="task-logs-title"><h4 id="task-logs-title">错误日志</h4><div class="task-pane-content"><pre id="task-detail-logs"></pre><h5>同请求上下文与取证状态</h5><pre id="task-context-logs"></pre></div></section><section class="task-detail-pane" aria-labelledby="task-result-title"><h4 id="task-result-title">调查结论</h4><div class="task-pane-content"><pre id="task-detail-content"></pre></div></section></div></dialog></div></section>
+<p id="rules-error" role="alert"></p><div class="toolbar"><button class="button primary" type="submit" id="save-error-rules">保存规则</button><button class="button" type="button" id="cancel-error-rules">取消</button></div></form></dialog><div id="workspace-monitor" role="status" aria-live="polite">正在加载检测状态…</div><div class="toolbar" style="margin-top:16px"><button class="button ghost" id="view-sls-tasks">查看调查任务</button><button class="button ghost" id="show-history">补查历史日志</button></div><div class="repository-list"><h4 class="recent-log-title">最近一批日志</h4><p class="log-storage-note muted">原始日志保留在阿里云 SLS；错误日志与调查结果保存到系统数据库。此处展示最近一批最多 5 条日志预览，每 5 秒更新。</p><div id="recent-logs" class="recent-logs"></div></div><div id="history-panel" hidden><p class="muted">首次消费从启用时间开始。补查会为指定时间范围内的错误生成任务，并按日志位置去重；单次最多 24 小时。</p><div class="form-grid"><div class="field"><label for="history-from">开始时间（本地时间）</label><input id="history-from" type="datetime-local" /></div><div class="field"><label for="history-to">结束时间（本地时间）</label><input id="history-to" type="datetime-local" /></div></div><div class="toolbar" style="margin-top:16px"><button class="button" id="run-history">开始补查</button><span id="history-result" role="status" aria-live="polite"></span></div></div></div></div></section><div id="workspace-activity" hidden><div class="workspace-header"><div><h3>调查任务</h3><p id="task-count">正在加载任务…</p></div><div class="toolbar"><button class="button" id="filter-all" aria-pressed="true">全部</button>${Object.entries(taskFilters).map(([key, { label }]) => `<button class="button ghost" id="filter-${key}" aria-pressed="false">${label}</button>`).join("")}</div></div><div id="task-list" class="task-grid"></div><dialog class="workspace-dialog task-detail-dialog" id="task-detail" aria-labelledby="task-detail-title" aria-describedby="task-detail-id"><div class="section-title task-detail-header"><div><h3 id="task-detail-title">调查详情</h3><p id="task-detail-id" class="task-detail-id"></p></div><button class="button ghost" id="close-task-detail" aria-label="关闭调查详情">关闭</button></div><div class="task-detail-toolbar"><p id="task-detail-meta" class="muted"></p><button class="button" id="retry-investigation">重新调查</button></div><div class="task-detail-layout"><section class="task-detail-pane" aria-labelledby="task-logs-title"><h4 id="task-logs-title">错误日志</h4><div class="task-pane-content"><pre id="task-detail-logs"></pre><h5>同请求上下文与取证状态</h5><pre id="task-context-logs"></pre></div></section><section class="task-detail-pane" aria-labelledby="task-result-title"><h4 id="task-result-title">调查结论</h4><div class="task-pane-content task-conclusion">
+<div id="task-detail-content"></div>
+<details id="conclusion-code" hidden><summary id="conclusion-code-label">代码与日志依据</summary><ul id="conclusion-code-list"></ul></details>
+<details id="conclusion-versions" hidden><summary id="conclusion-version-label">仓库取证记录</summary><p id="conclusion-version-notice"></p><ul id="conclusion-version-list"></ul></details>
+</div></section></div></dialog></div></section>
 <section class="view" id="approvals"><div class="card"><div class="section-title"><h3>审批与修复</h3><span>单人审批 · Group Developer+</span></div><div class="notice">修复 Worker 只会在人工审批后运行。执行结果会回写任务卡片，并创建 GitLab Merge Request。</div><div id="approval-list" style="margin-top:16px"></div></div></section>
 </main></div>
 
@@ -144,7 +148,9 @@ if(nameEditor&&nameEditor.id!==activeWorkspaceId)closeNameEditor();
 showNameEditor();
 if(typeof workspaceDesigner!=='undefined')workspaceDesigner.render(state,activeWorkspaceId);
 updateGlobalTitle(location.hash.slice(1));
-document.querySelectorAll('#task-list [data-task]').forEach(function(b){function openTask(){var dialog=document.getElementById('task-detail');dialog.dataset.task=b.dataset.task;detailTask=null;updateRetryControl();document.getElementById('task-detail-id').textContent='任务 ID：'+b.dataset.task;document.getElementById('task-detail-meta').textContent='正在读取任务详情…';document.getElementById('task-detail-logs').textContent='正在读取错误日志…';document.getElementById('task-context-logs').textContent='';document.getElementById('task-detail-content').textContent='正在读取调查结论…';if(!dialog.open)dialog.showModal();fetch('/api/tasks/'+encodeURIComponent(b.dataset.task)).then(function(r){return r.json().then(function(data){if(!r.ok)throw new Error(data.message||'无法读取任务详情');return data})}).then(function(data){if(dialog.open&&dialog.dataset.task===data.id)renderTaskDetail(data)}).catch(function(error){if(dialog.open&&dialog.dataset.task===b.dataset.task)document.getElementById('task-detail-content').textContent=error.message})}b.addEventListener('click',openTask);b.addEventListener('keydown',function(event){if(event.key==='Enter'||event.key===' '){event.preventDefault();openTask()}})});document.querySelectorAll('[data-approve]').forEach(function(b){b.addEventListener('click',function(){approve(b.dataset.approve)})});
+document.querySelectorAll('#task-list [data-task]').forEach(function(b){function openTask(){var dialog=document.getElementById('task-detail');dialog.dataset.task=b.dataset.task;detailTask=null;
+['conclusion-code','conclusion-versions'].forEach(function(id){var details=document.getElementById(id);details.open=false;details.hidden=true});
+updateRetryControl();document.getElementById('task-detail-id').textContent='任务 ID：'+b.dataset.task;document.getElementById('task-detail-meta').textContent='正在读取任务详情…';document.getElementById('task-detail-logs').textContent='正在读取错误日志…';document.getElementById('task-context-logs').textContent='';document.getElementById('task-detail-content').textContent='正在读取调查结论…';if(!dialog.open)dialog.showModal();fetch('/api/tasks/'+encodeURIComponent(b.dataset.task)).then(function(r){return r.json().then(function(data){if(!r.ok)throw new Error(data.message||'无法读取任务详情');return data})}).then(function(data){if(dialog.open&&dialog.dataset.task===data.id)renderTaskDetail(data)}).catch(function(error){if(dialog.open&&dialog.dataset.task===b.dataset.task)document.getElementById('task-detail-content').textContent=error.message})}b.addEventListener('click',openTask);b.addEventListener('keydown',function(event){if(event.key==='Enter'||event.key===' '){event.preventDefault();openTask()}})});document.querySelectorAll('[data-approve]').forEach(function(b){b.addEventListener('click',function(){approve(b.dataset.approve)})});
 }
 function taskOrigin(task,includeId){
   var stream=task.triggerSourceName||task.triggerSourceId||'未记录';
@@ -162,18 +168,50 @@ document.getElementById('task-detail-id').textContent='任务 ID：'+data.id;
 var labels={PENDING_IDENTIFICATION:'待识别',INVESTIGATION_PENDING:'待调查',INVESTIGATING:'调查中',AWAITING_APPROVAL:'待审批',REPAIRING:'修复中',VERIFIED:'已验证',FAILED:'失败',CLOSED:'已关闭'};
 document.getElementById('task-detail-meta').textContent='状态：'+(labels[data.status]||data.status)+' · 错误日志 '+data.occurrenceCount+' 条 · 请求 '+data.requestCount+' 次\n首次：'+formatTime(data.firstSeenAt)+' · 最近：'+formatTime(data.lastSeenAt)+(data.mergedIntoTaskId?'\n已归并至任务：'+data.mergedIntoTaskId:'');
 document.getElementById('task-detail-meta').textContent+='\n'+taskOrigin(data,true);
-var result=data.investigation||{};var logs=data.groupedLogs||[];var versions=result.evidence&&result.evidence.repositoryVersions;var versionLines=versions?[(result.evidence.versionNotice||'当前按所选分支分析'),result.evidence.codeEvidenceIncomplete?'证据不完整':'',...versions.map(function(v){return v.projectPath+' · '+v.branch+' · '+(v.commitSha||'读取失败：'+(v.errorCode||'未取得代码'))+' · '+formatTime(v.readAt)+(v.commitSha&&v.errorCode?' · 取证不完整：'+v.errorCode:'')+(v.reason?'\n  调查依据：'+v.reason:'')})]: (result.summary?['旧调查未记录实际读取 SHA，不代表已还原事故版本。']:[]);
+var result=data.investigation||{};var logs=data.groupedLogs||[];
 document.getElementById('task-detail-logs').textContent=logs.length?'聚合日志（最多展示 100 条）\n\n'+JSON.stringify(logs,null,2):data.logEvidence?JSON.stringify(data.logEvidence,null,2):'尚无错误日志证据。';
 document.getElementById('task-context-logs').textContent=result.evidence?JSON.stringify({taskSummary:result.evidence.summary||'旧调查未记录全任务统计',selection:result.evidence.selection||'旧调查未记录取证覆盖率',relatedLogs:result.evidence.relatedLogs||[]},null,2):'尚未取得同请求上下文。';
-var lines=[];if(result.summary)lines.push(result.summary,'','根因',result.rootCause,'','修复建议',result.proposedFix,'','置信度：'+result.confidence,'','代码与日志依据',...(result.codeContext||[]));else if(data.status==='PENDING_IDENTIFICATION')lines.push('报错仓库待识别',data.identificationReason||'尚无足够证据确认报错仓库。');else if(data.status==='INVESTIGATION_PENDING'){
+renderConclusionEvidence(result);
+var panel=document.getElementById('task-detail-content');
+var merged=data.mergedIntoTaskId?'本任务已归并，请查看主任务的最新调查结论。':'';
+if(result.summary){
+  var versions=result.evidence?.repositoryVersions||[];
+  var cause=result.rootRepository;
+  var source=cause&&versions.find(function(v){return v.projectId===cause.projectId});
+  var confidence=({low:'低',medium:'中',high:'高'})[result.confidence];
+  var badges=(result.evidence?.codeEvidenceIncomplete?'<span class="evidence-warning">证据不完整</span>':'')+(confidence?'<span>置信度 · '+confidence+'</span>':'');
+  var root=source?[source.projectPath,cause.location,cause.evidenceId&&'日志 '+cause.evidenceId].filter(Boolean).join(' · '):'证据不足，尚未确定';
+  panel.innerHTML=(merged?'<p>'+merged+'</p>':'')+'<section class="conclusion-summary"><header><h5>摘要</h5>'+badges+'</header><p>'+esc(result.summary)+'</p></section>'+
+    '<section><h5>根因</h5><p>'+esc(result.rootCause||'尚未确定')+'</p><dl><dt>根因仓库</dt><dd>'+esc(root)+'</dd><dt>受影响仓库</dt><dd>'+esc((data.repositories||[]).join('、')||'尚未确定')+'</dd></dl></section>'+
+    (result.proposedFix?'<section><h5>修复建议</h5><p>'+esc(result.proposedFix)+'</p></section>':'')+
+    (versions.length?'':'<p class="muted">此次调查未记录实际读取的 commit SHA。</p>');
+  return;
+}
+var lines=[];if(data.status==='PENDING_IDENTIFICATION')lines.push('报错仓库待识别',data.identificationReason||'尚无足够证据确认报错仓库。');else if(data.status==='INVESTIGATION_PENDING'){
   var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});
   lines.push(workspace&&workspace.automationEnabled===false?'自动调查已暂停，恢复后继续排队。':'已排队，等待调查进程领取。');
   if(result.errorCode)lines.push('上次调查错误：'+result.errorCode);
 }else if(data.status==='INVESTIGATING')lines.push('调查进程已领取任务，正在调查。');
 else lines.push(result.errorCode?'调查失败：'+result.errorCode:'尚无调查结论。');
-if(result.summary){var cause=result.rootRepository;var rootVersion=cause&&(versions||[]).find(function(v){return v.projectId===cause.projectId});lines.unshift('根因仓库：'+(rootVersion?rootVersion.projectPath+' · '+cause.location+' · 日志 '+cause.evidenceId:'证据不足，尚未确定'),'受影响仓库：'+((data.repositories||[]).join('、')||'尚未确定'),'')}
-if(data.mergedIntoTaskId)lines.unshift('本任务已归并，请查看主任务的最新调查结论。','');
-document.getElementById('task-detail-content').textContent=versionLines.concat(versionLines.length?['']:[],lines).join('\n');
+if(merged)lines.unshift(merged,'');
+panel.textContent=lines.join('\n');
+}
+function renderConclusionEvidence(result){
+  var evidence=result.evidence||{};
+  var versions=evidence.repositoryVersions||[];
+  var context=result.codeContext||[];
+  document.getElementById('conclusion-code').hidden=!context.length;
+  document.getElementById('conclusion-code-label').textContent='代码与日志依据（'+context.length+' 条）';
+  document.getElementById('conclusion-code-list').innerHTML=context.map(function(item){return '<li>'+esc(item)+'</li>'}).join('');
+  document.getElementById('conclusion-versions').hidden=!versions.length;
+  document.getElementById('conclusion-version-label').textContent='仓库取证记录（'+versions.length+' 个仓库）';
+  document.getElementById('conclusion-version-notice').textContent=evidence.versionNotice||'当前按所选分支分析。';
+  document.getElementById('conclusion-version-list').innerHTML=versions.map(function(v){
+    return '<li><strong>'+esc(v.projectPath)+'</strong><p>'+esc(v.branch)+' · '+esc(formatTime(v.readAt))+'</p>'+
+      (v.commitSha?'<code>'+esc(v.commitSha)+'</code>':'')+
+      (v.errorCode||!v.commitSha?'<p class="read-error">'+(v.commitSha?'取证不完整':'读取失败')+'：'+esc(v.errorCode||'未取得代码')+'</p>':'')+
+      (v.reason?'<p>调查依据：'+esc(v.reason)+'</p>':'')+'</li>';
+  }).join('');
 }
 function approve(id){fetch('/api/tasks/'+encodeURIComponent(id)+'/approve',{method:'POST'}).then(function(r){return r.json()}).then(function(data){toast(data.message||'审批已提交');return refreshState()}).catch(function(){toast('审批请求失败，请检查服务端')})}
 function formatTime(value){if(value===null||value===undefined||value==='')return '暂无';var date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('zh-CN',{hour12:false}):'暂无'}

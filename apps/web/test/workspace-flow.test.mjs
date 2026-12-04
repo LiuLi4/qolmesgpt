@@ -352,7 +352,7 @@ test("overview opens each Workspace and investigation tasks are its last tab", (
 test("task detail displays the full task ID and separates error evidence from investigation conclusions", async () => {
   const task = { id: "351c324a-4034-4384-9ee9-a311b2a1c666", workspaceId: "ready", title: "Request error", status: "AWAITING_APPROVAL", occurrenceCount: 5, requestCount: 5,
     groupedLogs: [{ logEvidenceJson: { msg: "raw-error-evidence", status: "502" } }],
-    investigation: { summary: "investigation-summary", rootCause: "root-cause", proposedFix: "fix-proposal", confidence: "low", codeContext: ["handler.ts:12"], evidence: { relatedLogs: [{ msg: "request-context" }], summary: { totalLogs: 66, totalRequests: 48 }, selection: { omittedLogs: 2 } } } };
+    investigation: { summary: "investigation-summary <img>", rootCause: "root-cause", proposedFix: "fix-proposal", confidence: "low", codeContext: ["handler.ts:12"], evidence: { relatedLogs: [{ msg: "request-context" }], summary: { totalLogs: 66, totalRequests: 48 }, selection: { omittedLogs: 2 } } } };
   const ui = await openPage([workspace("ready")], [], [task]);
   ui.taskCards[0].click();
   await setImmediate();
@@ -360,9 +360,11 @@ test("task detail displays the full task ID and separates error evidence from in
   assert.match(ui.elements.get("task-detail-logs").textContent, /raw-error-evidence/);
   assert.match(ui.elements.get("task-context-logs").textContent, /request-context/);
   assert.match(ui.elements.get("task-context-logs").textContent, /totalLogs[\s\S]*66[\s\S]*omittedLogs[\s\S]*2/);
-  assert.match(ui.elements.get("task-detail-content").textContent, /investigation-summary[\s\S]*root-cause[\s\S]*fix-proposal/);
-  assert.doesNotMatch(ui.elements.get("task-detail-content").textContent, /raw-error-evidence|request-context/);
-  assert.match(ui.elements.get("task-detail-content").textContent, /旧调查未记录实际读取 SHA[\s\S]*根因仓库：证据不足，尚未确定/);
+  assert.match(ui.elements.get("task-detail-content").innerHTML, /investigation-summary &lt;img&gt;[\s\S]*root-cause[\s\S]*fix-proposal/);
+  assert.doesNotMatch(ui.elements.get("task-detail-content").innerHTML, /raw-error-evidence|request-context/);
+  assert.match(ui.elements.get("task-detail-content").innerHTML, /根因仓库[\s\S]*证据不足，尚未确定[\s\S]*未记录实际读取的 commit SHA/);
+  assert.equal(ui.elements.get("conclusion-versions").hidden,true);
+  assert.match(ui.elements.get("conclusion-code-list").innerHTML,/handler.ts:12/);
   assert.match(ui.elements.get("task-detail-meta").textContent, /待审批 · 错误日志 5 条 · 请求 5 次/);
 });
 
@@ -524,10 +526,17 @@ test("task detail names the triggering stream, reporting repo, evidence trail an
   ui.taskCards[0].click();
   await setImmediate();
   assert.match(ui.elements.get("task-detail-meta").textContent, /checkout-errors \/ telemetry.*source-1.*报错仓库：g\/checkout/);
-  const detail = ui.elements.get("task-detail-content").textContent;
-  assert.match(detail, /g\/payments · stable · a{40}/);
-  assert.match(detail, /docs\/routing.md:3/);
-  assert.match(detail, /根因仓库：g\/payments · client.ts:18 · 日志 log-2/);
+  const detail = ui.elements.get("task-detail-content").innerHTML;
+  const records = ui.elements.get("conclusion-version-list").innerHTML;
+  assert.match(records, /g\/payments[\s\S]*stable[\s\S]*a{40}/);
+  assert.match(records, /docs\/routing.md:3/);
+  assert.doesNotMatch(detail, /a{40}/);
+  assert.match(detail, /根因仓库[\s\S]*g\/payments · client.ts:18 · 日志 log-2/);
+  const disclosure=ui.elements.get("conclusion-versions");
+  assert.equal(disclosure.open,false);
+  disclosure.open=true;
+  await ui.tick();
+  assert.equal(disclosure.open,true);
 });
 
 
@@ -672,7 +681,8 @@ test("task detail exposes an evidenced repository omitted by the read budget", a
     ] } } };
   const ui = await openPage([workspace("ready")], [], [task]);
   ui.taskCards[0].click(); await setImmediate();
-  assert.match(ui.elements.get("task-detail-content").textContent, /证据不完整[\s\S]*g\/dependency · stable · 读取失败：REPOSITORY_BUDGET_EXCEEDED[\s\S]*README.md:3/);
+  assert.match(ui.elements.get("task-detail-content").innerHTML, /证据不完整/);
+  assert.match(ui.elements.get("conclusion-version-list").innerHTML, /g\/dependency[\s\S]*stable[\s\S]*读取失败：REPOSITORY_BUDGET_EXCEEDED[\s\S]*README.md:3/);
 });
 
 test("the workbench toolbar and rail retain their active view after data refresh", async () => {

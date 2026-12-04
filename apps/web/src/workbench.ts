@@ -109,6 +109,24 @@ button[aria-pressed="true"] { border-color: var(--accent-border); background: va
 }
 .workspace-dialog { border-radius: 12px; box-shadow: 0 18px 70px rgb(37 48 80 / 18%); }
 .workspace-dialog::backdrop { background: rgb(33 42 72 / 28%); }
+.task-conclusion { font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.task-conclusion p, #task-detail-content { white-space: pre-line; }
+.task-conclusion p { margin: 0; }
+.task-conclusion h5 { margin: 0 0 6px; color: var(--text); font-size: 14px; }
+.task-conclusion section + section { margin-top: 18px; }
+.conclusion-summary { background: var(--accent-soft); border-radius: 8px; padding: 12px 14px; }
+.conclusion-summary header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.conclusion-summary h5 { margin: 0 auto 0 0; }
+.conclusion-summary header span { color: var(--muted); font-size: 12px; }
+.conclusion-summary header .evidence-warning { padding: 1px 6px; border-radius: 4px; background: #fff1d6; color: #795019; }
+.task-conclusion dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 10px; margin: 10px 0 0; }
+.task-conclusion dt, .task-conclusion details p { color: var(--muted); }
+.task-conclusion dd { margin: 0; }
+.task-conclusion details { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+.task-conclusion summary { cursor: pointer; font-weight: 600; }
+.task-conclusion ul { padding-left: 18px; margin: 8px 0 0; }
+.task-conclusion li + li { margin-top: 8px; }
+.task-conclusion details p.read-error { color: #96374a; }
 .task-grid { grid-auto-rows: 1fr; }
 .task-card { padding: 18px; display: flex; flex-direction: column; }
 .task-card:hover, .task-card:focus-visible { border-color: var(--accent-border); }
@@ -125,6 +143,7 @@ button[aria-pressed="true"] { border-color: var(--accent-border); background: va
   .workspace-rail-open .workspace-rail, .workspace-rail-open .main { grid-column: 2; }
 }
 @media (max-width: 740px) {
+  .task-detail-pane[aria-labelledby="task-result-title"] { order: -1; }
   .shell, .shell.workspace-rail-open { display: block; }
   .sidebar {
     position: static; flex-direction: row; justify-content: flex-start; height: auto; gap: 10px;
