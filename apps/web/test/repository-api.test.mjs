@@ -88,7 +88,12 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
    sourcePositionKey:'new-'+i,sourceTimestamp:now,logEvidenceJson:{},fingerprint:'new-'+i}));
  await db.prisma.errorEvent.createMany({data:events});
  await db.prisma.investigationTask.createMany({data:events.map(event=>({errorEventId:event.id,workspaceId:workspace.id}))});
+ await createTask('needs-approval',repo.id,'AWAITING_APPROVAL');
  const filtered = await state(workspace.id,'completed');
+ assert.equal(filtered.overview.pendingApprovals,1);
+ assert.equal(filtered.overview.workspaceId,workspace.id);
+ assert.ok(filtered.overview.errorCount>=100);
+ assert.deepEqual((await state(otherWorkspace.id)).overview,{workspaceId:otherWorkspace.id,errorCount:0,pendingApprovals:0});
  assert.equal(filtered.tasks.length,100);
  assert.ok(filtered.tasks.every(t=>t.id!==closed.id && t.id!==verified.id));
  assert.deepEqual(filtered.completedTasks.map(t=>t.id),[closed.id,verified.id]);

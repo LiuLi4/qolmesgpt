@@ -1,6 +1,5 @@
-// Shared by the four primary views and the dialogs rendered inside them.
+// Shared by the primary views and the dialogs rendered inside them.
 const shapes = {
-  overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   projects: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M9 9v11"/>',
   sources: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 4 16 4 16 0V6M4 12v6c0 4 16 4 16 0v-6"/>',
   approvals: '<path d="m12 2 8 3v6c0 5-4 8-8 11-4-3-8-6-8-11V5z"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
@@ -13,7 +12,7 @@ export function workbenchIcon(name: keyof typeof shapes) {
 }
 
 export const workbenchNavigation = ([
-  ["overview", "总览"], ["projects", "工作区"], ["sources", "数据源"], ["approvals", "审批与修复"],
+  ["projects", "工作区"], ["sources", "数据源"], ["approvals", "审批与修复"],
 ] as const).map(([view, label]) =>
   '<button data-view="'+view+'" aria-label="'+label+'" title="'+label+'">'+workbenchIcon(view)+'<span>'+label+'</span></button>'
 ).join("");

@@ -166,6 +166,13 @@ async function statePayload(workspaceId?: string, includeCompleted = false) {
     sourceTimestamp: { gte: cutoff },
     dataSourceConnection: { ...(workspaceId ? { workspaceId } : {}), workspace: { group: { connection: { userId: runtime.userId } } } },
   } });
+  const overview = workspaceId ? {
+    workspaceId, errorCount,
+    pendingApprovals: await runtime.prisma.investigationTask.count({ where: {
+      workspaceId, workspace: { group: { connection: { userId: runtime.userId } } },
+      status: "AWAITING_APPROVAL", mergedIntoTaskId: null, approvals: { none: { decision: "APPROVED" } },
+    } }),
+  } : null;
   return {
     projects: projects.map((project) => ({
       id: project.id,
@@ -189,7 +196,7 @@ async function statePayload(workspaceId?: string, includeCompleted = false) {
     sources,
     tasks,
     ...(completedTasks ? { completedTasks } : {}),
-    errorCount,
+    errorCount, overview,
     real: true,
   };
 }

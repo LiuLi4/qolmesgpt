@@ -55,7 +55,7 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
   elements.get("close-task-detail").parent = elements.get("task-detail");
   elements.get("retry-investigation").parent = elements.get("task-detail");
   elements.get("gitlab-auth-method") && (elements.get("gitlab-auth-method").value = "pat");
-  const nav = ["overview", "projects", "sources", "approvals"].map((view) => element(`nav-${view}`, { view }));
+  const nav = ["projects", "sources", "approvals"].map((view) => element(`nav-${view}`, { view }));
   const location = { hash };
   let pendingCreate;
   let createCalls = 0;
@@ -85,10 +85,12 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
       if (url.startsWith("/api/state")) {
         stateCalls++;
         const params = new URLSearchParams(url.split("?")[1]);
+        const scope = params.get("workspaceId");
+        const overview = scope ? {workspaceId:scope,errorCount:scope==="second"?17:2,pendingApprovals:scope==="second"?3:1} : null;
         if (params.get("taskFilter") === "completed") {
-          return response({ ...state, completedTasks: state.tasks.filter(t => t.workspaceId === params.get("workspaceId") && ["CLOSED","VERIFIED"].includes(t.status)) });
+          return response({ ...state, overview, completedTasks: state.tasks.filter(t => t.workspaceId === params.get("workspaceId") && ["CLOSED","VERIFIED"].includes(t.status)) });
         }
-        return response(state);
+        return response({ ...state, overview });
       }
       if (url === "/api/gitlab/connections") return response({ connections: [{ id: "connection", status: "ACTIVE", instanceUrl: "http://git.example" }] });
       if (url.includes("/groups")) return response({ items: [{ id: "group", fullPath: "acme/platform", role: "MAINTAINER" }] });
@@ -179,10 +181,10 @@ test("successful creation opens log setup for the new Workspace before finishing
   ui.elements.get("finish-workspace").click();
   assert.equal(ui.elements.get("workspace-create-page").hidden, true);
   assert.equal(ui.elements.get("close-workspace-setup").hidden, true);
-  assert.equal(ui.elements.get("workspace-activity").hidden, false);
+  assert.equal(ui.elements.get("workspace-overview").hidden, false);
   assert.equal(ui.location.hash, "#projects");
   assert.equal(ui.elements.get("active-workspace").value, second.id);
-  assert.match(ui.elements.get("page-title").textContent, /Workspace 详情/);
+  assert.match(ui.elements.get("page-title").textContent, /运行总览/);
   assert.equal(ui.createCalls, 1);
   assert.equal(button.disabled, false);
 });
@@ -213,7 +215,7 @@ test("workspace creation is hidden until requested and authentication methods ar
   assert.equal(createPage.hidden, false);
   assert.equal(backButton.hidden, false);
   assert.equal(ui.focused, "workspace-create-title");
-  assert.equal(ui.elements.get("workspace-activity").hidden, true);
+  assert.equal(ui.elements.get("workspace-overview").hidden, true);
   assert.equal(ui.elements.get("gitlab-pat-field").hidden, false);
   ui.elements.get("gitlab-auth-method").change("oauth");
   assert.equal(ui.elements.get("gitlab-pat-field").hidden, true);
@@ -225,7 +227,7 @@ test("workspace creation is hidden until requested and authentication methods ar
   backButton.click();
   assert.equal(createPage.hidden, true);
   assert.equal(backButton.hidden, true);
-  assert.equal(ui.elements.get("workspace-activity").hidden, false);
+  assert.equal(ui.elements.get("workspace-overview").hidden, false);
   assert.equal(ui.elements.get("gitlab-pat").value, "");
   assert.equal(ui.focused, "rail-new-workspace");
 });
@@ -309,11 +311,12 @@ test("task detail stays closed after polling and can be reopened without dialog 
   }
 });
 
-test("log sources are the final Workspace tab and the monitor is outside the global topbar", () => {
+test("overview opens each Workspace and investigation tasks are its last tab", () => {
   const topbar = page.slice(page.indexOf('<div class="topbar">'), page.indexOf('<section class="view active"'));
   assert.doesNotMatch(topbar, /monitor-source|<label[^>]*>日志数据源/);
   const tabs = page.slice(page.indexOf('id="workspace-tabs"'), page.indexOf('id="workspace-designer"'));
-  assert.match(tabs, /workspace-tab-tasks[\s\S]*workspace-tab-designer[\s\S]*workspace-tab-sources/);
+  assert.match(tabs, /workspace-tab-overview[\s\S]*workspace-tab-designer[\s\S]*workspace-tab-sources[\s\S]*workspace-tab-tasks/);
+  assert.doesNotMatch(page, /data-view="overview"/);
   const sources = page.slice(page.indexOf('<section id="workspace-sources"'), page.indexOf('<div id="workspace-activity"'));
   assert.match(sources, /id="shared-sources-panel"/);
   assert.match(page, /id="workspace-log-step" hidden>[\s\S]*?id="wizard-source-slot"[\s\S]*?id="finish-workspace"/);
@@ -360,14 +363,14 @@ test("automation switch reflects persisted pause, controls its workspace and ref
 
 test("selecting a Workspace opens its right-side detail and gives visible feedback",async()=>{
  const ui=await openPage([workspace("first"),workspace("second")]);
- assert.equal(ui.elements.get("workspace-activity").hidden,false);
+ assert.equal(ui.elements.get("workspace-overview").hidden,false);
  assert.match(ui.elements.get("page-title").textContent,/acme\/first/);
  ui.workspaceChoices[0].click();
  assert.match(ui.elements.get("workspace-opened-feedback").textContent,/已打开 Workspace 详情：acme\/first/);
  ui.workspaceChoices[1].click();
  assert.equal(ui.elements.get("active-workspace").value,"second");
  assert.equal(ui.storage.get("qolmesgpt-workspace"),"second");
- assert.match(ui.elements.get("page-title").textContent,/Workspace 详情 · acme\/second/);
+ assert.match(ui.elements.get("page-title").textContent,/运行总览 · acme\/second/);
  assert.match(ui.elements.get("workspace-opened-feedback").textContent,/已打开 Workspace 详情/);
 });
 
@@ -376,10 +379,10 @@ test("new Workspace opens an inline right-side creation page and closes back to 
  ui.elements.get("rail-new-workspace").click();
  assert.equal(ui.elements.get("workspace-create-page").hidden,false);
  assert.equal(ui.elements.get("workspace-dialog"),undefined);
- assert.equal(ui.elements.get("workspace-activity").hidden,true);
+ assert.equal(ui.elements.get("workspace-overview").hidden,true);
  ui.elements.get("close-workspace-setup").click();
  assert.equal(ui.elements.get("workspace-create-page").hidden,true);
- assert.equal(ui.elements.get("workspace-activity").hidden,false);
+ assert.equal(ui.elements.get("workspace-overview").hidden,false);
 });
 
 
@@ -479,7 +482,7 @@ test("reopening the sources URL restores shared streams and reports fresh, stale
   assert.match(el("workspace-monitor").innerHTML,/检测失败.*READ_DENIED/);
   el("view-sls-tasks").click();
   assert.equal(el("workspace-activity").hidden,false);
-  assert.equal(ui.location.hash,"#projects");
+  assert.equal(ui.location.hash,"#tasks");
 });
 
 test("task detail names the triggering stream, reporting repo, evidence trail and independently supported root", async () => {
@@ -603,15 +606,24 @@ test("the overview counts workspace streams independently from its repository li
   const first=workspace("first"), second=workspace("second");
   second.repositories=first.repositories;
   const shared={...source(),workspaceId:"second"};
-  const ui=await openPage([first,second],[shared],[],"#overview",[{...first.repositories[0],name:"api"}]);
+  const ui=await openPage([first,second],[shared],[{id:"a",workspaceId:"first",title:"first-event"},{id:"b",workspaceId:"second",title:"second-event"}],"#overview",[{...first.repositories[0],name:"api"}]);
   const el=id=>ui.elements.get(id);
   assert.match(el("project-table").innerHTML,/api/);
   assert.equal(el("stat-sources").textContent,0);
   assert.equal(el("show-history").disabled,true);
+  assert.equal(el("workspace-overview").hidden,false);
+  assert.equal(el("workspace-rail").hidden,false);
+  assert.equal(el("stat-errors").textContent,2);
+  assert.doesNotMatch(el("activity").innerHTML,/second-event/);
   ui.workspaceChoices[1].click();
+  assert.equal(el("stat-errors").textContent,"—");
   await setImmediate();
   assert.equal(el("stat-sources").textContent,1);
   assert.equal(el("show-history").disabled,false);
+  assert.equal(el("stat-errors").textContent,17);
+  assert.equal(el("stat-approvals").textContent,3);
+  assert.match(el("activity").innerHTML,/second-event/);
+  assert.doesNotMatch(el("activity").innerHTML,/first-event/);
   assert.doesNotMatch(el("project-table").innerHTML,/SLS|未配置/);
 });
 
@@ -627,9 +639,10 @@ test("task detail exposes an evidenced repository omitted by the read budget", a
 
 test("the workbench toolbar and rail retain their active view after data refresh", async () => {
   const ui = await openPage([workspace("ready"), workspace("second")], [], [], "#tasks");
-  assert.equal(ui.location.hash, "#projects");
+  assert.equal(ui.location.hash, "#tasks");
+  assert.equal(ui.elements.get("workspace-activity").hidden,false);
   assert.equal(ui.nav.find(item => item.dataset.view === "projects")["aria-current"], "page");
-  for (const [route, title] of [["overview","运行总览 · acme/ready"], ["approvals","审批与修复 · acme/ready"], ["sources","日志数据源 · acme/ready"]]) {
+  for (const [route, title] of [["projects","运行总览 · acme/ready"], ["approvals","审批与修复 · acme/ready"], ["sources","日志数据源 · acme/ready"]]) {
     const choice = ui.nav.find(item => item.dataset.view === route);
     choice.click();
     await ui.tick();
@@ -639,9 +652,8 @@ test("the workbench toolbar and rail retain their active view after data refresh
   ui.workspaceChoices[1].click();
   assert.equal(ui.location.hash, "#sources");
   assert.equal(ui.elements.get("page-title").textContent, "日志数据源 · acme/second");
-  ui.nav.find(item => item.dataset.view === "overview").click();
   ui.nav.find(item => item.dataset.view === "projects").click();
-  assert.equal(ui.elements.get("workspace-activity").hidden, false);
+  assert.equal(ui.elements.get("workspace-overview").hidden, false);
   ui.elements.get("workspace-tab-designer").click();
   await ui.tick();
   assert.equal(ui.elements.get("page-title").textContent, "仓库设计器 · acme/second");
