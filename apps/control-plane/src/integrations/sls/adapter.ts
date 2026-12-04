@@ -1,3 +1,4 @@
+import { workloadPrefix } from "@qolmesgpt/contracts";
 import type { DataSourceConnectionTestResult, DataSourceReadTestResult, BoundedRange } from "@qolmesgpt/contracts";
 import { aliyunSlsClientFactory } from "./client.js";
 import type { SlsAdapter, SlsClientFactory, SlsConfig, SlsLogRecord } from "./types.js";
@@ -62,12 +63,15 @@ export class AliyunSlsAdapter implements SlsAdapter {
     return this.search(config, "*", range, limit);
   }
 
-  async search(config: SlsConfig, query: string, range: BoundedRange, limit: number): Promise<DataSourceReadTestResult<SlsLogRecord>> {
+  async search(config: SlsConfig, query: string, range: BoundedRange, limit: number, timeoutMs?: number): Promise<DataSourceReadTestResult<SlsLogRecord>> {
     try {
       validateConfig(config);
       validateRange(range, limit);
-      const result = await this.clientFactory.create(config).getLogs(config.project, config.logstore, range.from, range.to, { query, line: limit, offset: 0, reverse: true });
-      const records = recordsFromResponse(result).slice(0, limit);
+      const client = this.clientFactory.create(config);
+      const search = { query, line: limit, offset: 0, reverse: true };
+      const result = await client.getLogs(config.project, config.logstore, range.from, range.to, search, timeoutMs);
+      const records = recordsFromResponse(result).slice(0, limit).map(row =>
+        Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith(workloadPrefix))));
       return { status: records.length ? "passed" : "no_data", records, safeSummary: { endpoint: config.endpoint, project: config.project, logstore: config.logstore, count: records.length, limit } };
     } catch (error) {
       const failure = safeError(error);

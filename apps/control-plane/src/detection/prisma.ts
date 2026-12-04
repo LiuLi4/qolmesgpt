@@ -1,8 +1,11 @@
+import { workloadPrefix } from "@qolmesgpt/contracts";
 import { Prisma, type PrismaClient } from "../generated/prisma/client.js";
 import { decryptSecret, redact, type KeyProvider } from "@qolmesgpt/security";
 import { parseEncryptedSecret } from "../integrations/gitlab/types.js";
-import { classifySlsError } from "../integrations/sls/classifier.js";
-import { aggregationIdentity, FINGERPRINT_WINDOW_MS, REQUEST_WINDOW_MS, AGGREGATION_DELAY_MS } from "./aggregation.js";
+import { classifySlsError, createSlsClassifier, parseSlsErrorRules, type SlsErrorRules } from "../integrations/sls/classifier.js";
+import { aggregationIdentity, REQUEST_WINDOW_MS, AGGREGATION_DELAY_MS } from "./aggregation.js";
+
+import { cachedWorkloadOrigin, workloadIdentity } from "../investigation/workload-origin.js";
 
 export interface DetectionLog {
   readonly sourcePositionKey: string;
@@ -12,9 +15,11 @@ export interface DetectionLog {
 export interface EnabledSlsSource {
   readonly id: string;
   readonly revision: number;
+  readonly errorRules?: SlsErrorRules;
   readonly enabledAt: Date;
   readonly projectId: string | null;
   readonly workspaceId?: string | null;
+  readonly mappedProjectIds?: readonly string[];
   readonly endpoint: string;
   readonly project: string;
   readonly logstore: string;
@@ -49,7 +54,14 @@ function sanitize(value: unknown, secrets: readonly string[]): unknown {
 }
 
 export function evidence(record: Readonly<Record<string, unknown>>, secrets: readonly string[]): Prisma.InputJsonValue {
-  const bounded = Object.fromEntries(Object.entries(record).slice(0, 100).map(([key, value]) => {
+  const fields = Object.entries(record);
+  const identityPriority = (key: string) => {
+    if (key.startsWith(workloadPrefix)) return 3;
+    if (/^__tag__:_(?:cluster_id|namespace|pod_name|deployment_name|container_name|image_name)_$/.test(key)) return 2;
+    return /^(?:kubernetes|k8s\.[a-z]+\.name|container\.image\.name|_?(?:cluster_id|namespace|pod_name|deployment_name|container_name|image_name)_?)$/.test(key) ? 1 : 0;
+  };
+  fields.sort(([a], [b]) => identityPriority(b) - identityPriority(a));
+  const bounded = Object.fromEntries(fields.slice(0, 100).map(([key, value]) => {
     const text = typeof value === "string" ? value.slice(0, 4_096) : value;
     if (key !== "content" || typeof value !== "string") return [key, text];
     if (value.length > 4_096) return [key, "[TRUNCATED]"];
@@ -80,21 +92,30 @@ type Group = { id: string; status: string; createdAt: Date };
 async function lockScope(tx: Prisma.TransactionClient, scope: Scope): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`investigation:${scope.workspaceId ?? scope.projectId}`}, 0))`;
 }
-async function findGroup(tx: Prisma.TransactionClient, scope: Scope, identity: { fingerprint: string; correlationKey: string | null }, timestamp: Date, exclude?: string): Promise<Group | null> {
+async function findGroup(tx: Prisma.TransactionClient, scope: Scope, identity: { fingerprint: string; correlationKey: string | null; originProjectId: string | null; workloadKey: string | null; dataSourceConnectionId: string }, timestamp: Date, exclude?: string): Promise<Group | null> {
   const base = {
     ...(scope.workspaceId ? { workspaceId: scope.workspaceId } : { projectId: scope.projectId, workspaceId: null }),
     ...(exclude ? { id: { not: exclude } } : {}), mergedIntoTaskId: null,
-    status: { in: ["INVESTIGATION_PENDING", "INVESTIGATING", "AWAITING_APPROVAL"] as ("INVESTIGATION_PENDING" | "INVESTIGATING" | "AWAITING_APPROVAL")[] },
+    status: { in: ["PENDING_IDENTIFICATION", "INVESTIGATION_PENDING", "INVESTIGATING", "AWAITING_APPROVAL"] as ("PENDING_IDENTIFICATION" | "INVESTIGATION_PENDING" | "INVESTIGATING" | "AWAITING_APPROVAL")[] },
     approvals: { none: {} }, repairRuns: { none: {} },
   };
   for (const mode of ["request", "fingerprint"] as const) {
     if (mode === "request" && !identity.correlationKey) continue;
-    const window = mode === "request" ? REQUEST_WINDOW_MS : FINGERPRINT_WINDOW_MS;
+    const distributedTrace = mode === "request" && Boolean(identity.correlationKey?.startsWith("trace:"));
+    const unknownOrigin = scope.workspaceId && !identity.originProjectId;
+    if (unknownOrigin && !identity.workloadKey && !distributedTrace) continue;
+    const reportingScope = unknownOrigin
+      ? { originProjectId: null, workloadKey: identity.workloadKey, ...(!distributedTrace ? { dataSourceConnectionId: identity.dataSourceConnectionId } : {}) }
+      : { originProjectId: distributedTrace && identity.originProjectId ? { not: null } : identity.originProjectId };
     const group = await tx.investigationTask.findFirst({ where: {
       ...base,
-      firstSeenAt: { gte: new Date(timestamp.getTime() - window) },
-      lastSeenAt: { lte: new Date(timestamp.getTime() + window) },
-      events: { some: mode === "request" ? { correlationKey: identity.correlationKey } : { fingerprint: identity.fingerprint } },
+      // Cross-repository traces may explain propagation. Fingerprints alone must retain the original reporting repository.
+      errorEvent: reportingScope,
+      ...(mode === "request" ? {
+        firstSeenAt: { gte: new Date(timestamp.getTime() - REQUEST_WINDOW_MS) },
+        lastSeenAt: { lte: new Date(timestamp.getTime() + REQUEST_WINDOW_MS) },
+      } : {}),
+      events: { some: mode === "request" ? { correlationKey: identity.correlationKey, ...(identity.correlationKey?.startsWith("trace:") ? {} : { originProjectId: identity.originProjectId }) } : { fingerprint: identity.fingerprint, originProjectId: identity.originProjectId } },
     }, orderBy: { createdAt: "asc" }, select: { id: true, status: true, createdAt: true } });
     if (group) {
       await tx.$queryRaw`SELECT id FROM "InvestigationTask" WHERE id = ${group.id}::uuid FOR UPDATE`;
@@ -122,6 +143,21 @@ async function refreshGroup(tx: Prisma.TransactionClient, group: Group): Promise
   else await tx.outboxMessage.updateMany({ where: { aggregateId: group.id, eventType: "InvestigationRequested", claimedAt: null }, data: { availableAt } });
 }
 
+const eligibleSource: Prisma.DataSourceConnectionWhereInput = {
+  status: "ENABLED",
+  workspace: { automationEnabled: true },
+  streamKey: { not: null },
+};
+
+interface InvestigationSourceScope extends Scope {
+  triggerSourceId?: string;
+  originProjectId?: string | null;
+  excludeSourceIds?: readonly string[];
+  localOwnerIds?: readonly string[];
+  onUnavailable?: (id: string) => void;
+  onEligibleCount?: (count: number) => void;
+}
+
 export class PrismaSlsDetectionStore {
   constructor(private readonly prisma: PrismaClient, private readonly keys: KeyProvider) {}
 
@@ -131,7 +167,7 @@ export class PrismaSlsDetectionStore {
     const claimed = await this.prisma.sLSConsumerState.updateMany({
       where: {
         connectionId,
-        connection: { status: "ENABLED" },
+        connection: eligibleSource,
         OR: [{ workerId, leaseExpiresAt: { gt: now } }, { workerId: null }, { leaseExpiresAt: { lt: now } }],
       },
       data: { consumerGroup, workerId, status: "STARTING", leaseExpiresAt: new Date(now.getTime() + 30_000) },
@@ -142,17 +178,46 @@ export class PrismaSlsDetectionStore {
   async renew(connectionId: string, workerId: string): Promise<boolean> {
     const now = new Date();
     const renewed = await this.prisma.sLSConsumerState.updateMany({
-      where: { connectionId, workerId, leaseExpiresAt: { gt: now }, connection: { status: "ENABLED" } },
+      where: { connectionId, workerId, leaseExpiresAt: { gt: now }, connection: eligibleSource },
       data: { leaseExpiresAt: new Date(now.getTime() + 30_000) },
     });
     return renewed.count === 1;
   }
 
-  async listEnabled(connectionId?: string): Promise<EnabledSlsSource[]> {
-    const connections = await this.prisma.dataSourceConnection.findMany({
-      where: { status: "ENABLED", type: "ALIYUN_SLS", ...(connectionId ? { id: connectionId } : {}) },
-      select: { id: true, projectId: true, workspaceId: true, configJson: true, credentialsCiphertext: true, updatedAt: true, enabledAt: true },
-    });
+  cachedOrigin(workspaceId: string, sourceId: string, record: unknown) {
+    return cachedWorkloadOrigin(this.prisma, workspaceId, sourceId, record);
+  }
+
+  async listEnabled(connectionId?: string, scope?: InvestigationSourceScope, preferredProjects: readonly string[] = []): Promise<EnabledSlsSource[]> {
+    const where: Prisma.DataSourceConnectionWhereInput = {
+      ...eligibleSource, type: "ALIYUN_SLS",
+      ...(scope ? { workspaceId: scope.workspaceId ?? null, ...(scope.workspaceId ? {} : { projectId: scope.projectId }) } : {}),
+      ...(scope?.localOwnerIds?.length ? { OR: [
+        ...(scope.triggerSourceId ? [{ id: scope.triggerSourceId }] : []),
+        { workloadMappings: { some: { projectId: { in: [...scope.localOwnerIds] }, repository: { active: true } } } },
+      ] } : {}),
+      ...(connectionId ? { id: connectionId } : scope?.excludeSourceIds?.length ? { id: { notIn: [...scope.excludeSourceIds] } } : {}),
+    };
+    const preferences = [...new Set([...preferredProjects, ...(scope?.originProjectId ? [scope.originProjectId] : [])])];
+    const select = { id: true, projectId: true, workspaceId: true,
+      workloadMappings: { where: { projectId: { in: preferences }, repository: { active: true } }, select: { projectId: true }, distinct: "projectId" as const }, configJson: true, credentialsCiphertext: true, updatedAt: true, enabledAt: true } as const;
+    // Investigations fetch a bounded page and exclude visited IDs on the next read.
+    if (scope?.onEligibleCount) scope.onEligibleCount(await this.prisma.dataSourceConnection.count({ where }));
+    const connections = scope ? [] : await this.prisma.dataSourceConnection.findMany({ where, select });
+    if (scope) {
+      const append = async (filter: Prisma.DataSourceConnectionWhereInput) => {
+        if (connections.length >= 11) return;
+        const rows = await this.prisma.dataSourceConnection.findMany({
+          where: { AND: [where, filter], id: { notIn: connections.map((c) => c.id) } },
+          select, take: 11 - connections.length, orderBy: { id: "asc" },
+        });
+        connections.push(...rows);
+      };
+      if (scope.triggerSourceId) await append({ id: scope.triggerSourceId });
+      if (preferredProjects.length) await append({ workloadMappings: { some: { projectId: { in: [...preferredProjects] }, repository: { active: true } } } });
+      if (scope.originProjectId) await append({ workloadMappings: { some: { projectId: scope.originProjectId, repository: { active: true } } } });
+      await append({});
+    }
     const enabled: EnabledSlsSource[] = [];
     for (const connection of connections) {
       try {
@@ -161,9 +226,11 @@ export class PrismaSlsDetectionStore {
         enabled.push({
           id: connection.id,
           revision: connection.updatedAt.getTime(),
+          ...(settings.errorRules ? { errorRules: parseSlsErrorRules(settings.errorRules) } : {}),
           enabledAt: connection.enabledAt ?? connection.updatedAt,
           projectId: connection.projectId,
           workspaceId: connection.workspaceId,
+          mappedProjectIds: connection.workloadMappings.map((mapping) => mapping.projectId),
           endpoint: requiredString(settings.endpoint, "endpoint"),
           project: requiredString(settings.project, "project"),
           logstore: requiredString(settings.logstore, "logstore"),
@@ -173,6 +240,7 @@ export class PrismaSlsDetectionStore {
           ...(typeof secrets.securityToken === "string" && secrets.securityToken ? { securityToken: secrets.securityToken } : {}),
         });
       } catch {
+        scope?.onUnavailable?.(connection.id);
         await this.prisma.sLSConsumerState.upsert({
           where: { connectionId: connection.id },
           create: { connectionId: connection.id, consumerGroup: `qolmesgpt-${connection.id}`, status: "FAILED", checkpointSummary: { lagging: true, errorCode: "INVALID_CREDENTIAL_CONFIG" } },
@@ -183,28 +251,56 @@ export class PrismaSlsDetectionStore {
     return enabled;
   }
 
-  async persist(source: Pick<EnabledSlsSource, "id" | "projectId"> & Partial<Pick<EnabledSlsSource, "workspaceId" | "accessKeyId" | "accessKeySecret" | "securityToken">>, logs: readonly DetectionLog[], workerId?: string): Promise<number> {
+  async persist(source: Pick<EnabledSlsSource, "id" | "projectId"> & Partial<Pick<EnabledSlsSource, "workspaceId" | "errorRules" | "accessKeyId" | "accessKeySecret" | "securityToken">>, logs: readonly DetectionLog[], workerId?: string): Promise<number> {
     if (workerId && !(await this.renew(source.id, workerId))) throw new Error("SLS worker lost its connection lease");
+    const classify = source.errorRules ? createSlsClassifier(source.errorRules) : classifySlsError;
     const matches = [...new Map(logs
-      .filter(({ record }) => classifySlsError(record).isError)
+      .filter(({ record }) => classify(record).isError)
       .map((log) => [requiredString(log.sourcePositionKey, "source position"), log])).values()];
     if (!matches.length) return 0;
     let created = 0;
     for (const log of matches) {
       created += await this.prisma.$transaction(async (tx) => {
         await lockScope(tx, source);
-        const actual = await tx.dataSourceConnection.findUniqueOrThrow({ where: { id: source.id }, select: { projectId: true, workspaceId: true } });
+        // Configuration changes lock the workspace before the source. Keep that order
+        // so ownership changes cannot commit between validation and the event insert.
+        if (source.workspaceId) {
+          const [workspace] = await tx.$queryRaw<{ automationEnabled: boolean }[]>`SELECT "automationEnabled" FROM "GroupWorkspace" WHERE id = ${source.workspaceId}::uuid FOR SHARE`;
+          if (workerId && !workspace?.automationEnabled) throw new Error("SLS workspace is paused");
+        }
+        const [actual] = await tx.$queryRaw<{ projectId: string | null; workspaceId: string | null; status: string }[]>`
+          SELECT "projectId", "workspaceId", status FROM "DataSourceConnection" WHERE id = ${source.id}::uuid FOR SHARE`;
+        if (!actual || actual.status === "PAUSED") throw new Error("SLS source is missing or paused");
+        if (workerId) {
+          const lease = await tx.$queryRaw<{ valid: boolean }[]>`SELECT ("workerId" = ${workerId} AND "leaseExpiresAt" > clock_timestamp()) AS valid
+            FROM "SLSConsumerState" WHERE "connectionId" = ${source.id}::uuid FOR SHARE`;
+          if (actual.status !== "ENABLED" || !lease[0]?.valid) throw new Error("SLS worker lost its connection lease");
+        }
         if (actual.projectId !== source.projectId || (actual.workspaceId ?? null) !== (source.workspaceId ?? null)) throw new Error("SLS source scope mismatch");
-        const existing = await tx.errorEvent.findUnique({ where: { dataSourceConnectionId_sourcePositionKey: { dataSourceConnectionId: source.id, sourcePositionKey: log.sourcePositionKey } }, select: { id: true } });
-        if (existing) return 0;
+        // A retired duplicate may already hold this physical stream position under its old source ID.
+        const existing = await tx.$queryRaw<{ id: string }[]>`
+          SELECT e.id FROM "DataSourceConnection" canonical
+          JOIN "DataSourceConnection" s ON s.id = canonical.id OR (
+            s.type = canonical.type AND s."streamKey" IS NULL AND (
+              s."workspaceId" = canonical."workspaceId" OR (s."workspaceId" IS NULL AND s.status = 'PAUSED' AND EXISTS (
+                SELECT 1 FROM "WorkspaceRepository" r WHERE r."workspaceId" = canonical."workspaceId" AND r."projectId" = s."projectId"
+              )))
+            AND s."configJson"->>'project' = canonical."configJson"->>'project'
+            AND s."configJson"->>'logstore' = canonical."configJson"->>'logstore')
+          JOIN "ErrorEvent" e ON e."dataSourceConnectionId" = s.id
+          WHERE canonical.id = ${source.id}::uuid AND e."sourcePositionKey" = ${log.sourcePositionKey} LIMIT 1`;
+        if (existing.length) return 0;
         const sourceDate = sourceTimestamp(log.record);
         const identity = aggregationIdentity(log.record);
+        const logEvidenceJson = evidence(log.record, [source.accessKeyId ?? "", source.accessKeySecret ?? "", source.securityToken ?? ""]);
+        const workloadKey = actual.workspaceId ? workloadIdentity(logEvidenceJson) : null;
+        const originProjectId = actual.workspaceId && workloadKey ? await cachedWorkloadOrigin(tx, actual.workspaceId, source.id, logEvidenceJson) : null;
         const event = await tx.errorEvent.create({ data: {
-          dataSourceConnectionId: source.id, sourcePositionKey: log.sourcePositionKey, sourceTimestamp: sourceDate,
-          logEvidenceJson: evidence(log.record, [source.accessKeyId ?? "", source.accessKeySecret ?? "", source.securityToken ?? ""]),
+          dataSourceConnectionId: source.id, workloadKey, originProjectId, sourcePositionKey: log.sourcePositionKey, sourceTimestamp: sourceDate,
+          logEvidenceJson,
           ...identity,
         } });
-        const candidate = await findGroup(tx, source, identity, sourceDate);
+        const candidate = await findGroup(tx, source, event, sourceDate);
         if (candidate) {
           await tx.errorEvent.update({ where: { id: event.id }, data: { taskId: candidate.id } });
           await refreshGroup(tx, candidate);
@@ -222,18 +318,22 @@ export class PrismaSlsDetectionStore {
     return created;
   }
 
-  /** Reconcile pre-aggregation pending tasks without deleting evidence or changing approved work. */
-  async reconcilePending(): Promise<number> {
-    const tasks = await this.prisma.investigationTask.findMany({ where: { status: "INVESTIGATION_PENDING", mergedIntoTaskId: null, approvals: { none: {} } }, orderBy: { firstSeenAt: "asc" }, take: 10_000, select: { id: true, projectId: true, workspaceId: true } });
+  /** Reconcile duplicates without deleting evidence; historical completed investigations require explicit opt-in. */
+  async reconcilePending(includeAwaitingApproval = false): Promise<number> {
+    const statuses = includeAwaitingApproval ? ["INVESTIGATION_PENDING", "AWAITING_APPROVAL"] as const : ["INVESTIGATION_PENDING"] as const;
+    const tasks = await this.prisma.investigationTask.findMany({ where: { status: { in: [...statuses] }, mergedIntoTaskId: null, approvals: { none: {} }, repairRuns: { none: {} } }, orderBy: { createdAt: "asc" }, take: 10_000, select: { id: true, projectId: true, workspaceId: true } });
     let merged = 0;
     for (const task of tasks) {
       merged += await this.prisma.$transaction(async (tx) => {
         await lockScope(tx, task);
-        const current = await tx.investigationTask.findUniqueOrThrow({ where: { id: task.id }, include: { events: true, approvals: true } });
-        if (current.status !== "INVESTIGATION_PENDING" || current.mergedIntoTaskId || current.approvals.length) return 0;
+        const current = await tx.investigationTask.findUniqueOrThrow({ where: { id: task.id }, include: { events: true, approvals: true, repairRuns: true } });
+        if (!statuses.some((status) => status === current.status) || current.mergedIntoTaskId || current.approvals.length || current.repairRuns.length) return 0;
+        await tx.$queryRaw`SELECT id FROM "InvestigationTask" WHERE id = ${current.id}::uuid FOR UPDATE`;
+        const eligible = await tx.investigationTask.findFirst({ where: { id: current.id, status: { in: [...statuses] }, mergedIntoTaskId: null, approvals: { none: {} }, repairRuns: { none: {} } } });
+        if (!eligible) return 0;
         for (const event of current.events) {
           const identity = aggregationIdentity(object(event.logEvidenceJson));
-          await tx.errorEvent.update({ where: { id: event.id }, data: identity });
+          await tx.errorEvent.update({ where: { id: event.id }, data: { ...identity, ...(task.workspaceId ? { workloadKey: workloadIdentity(event.logEvidenceJson) } : {}) } });
         }
         const anchor = await tx.errorEvent.findUniqueOrThrow({ where: { id: current.errorEventId } });
         const candidate = await findGroup(tx, task, anchor, anchor.sourceTimestamp, task.id);
@@ -254,7 +354,7 @@ export class PrismaSlsDetectionStore {
     const summary = object(current?.checkpointSummary);
     const recentLogs = logs.slice(-5).map(({ record }) => evidence(record, [source.accessKeyId, source.accessKeySecret, source.securityToken ?? ""]));
     const result = await this.prisma.sLSConsumerState.updateMany({
-      where: { connectionId: source.id, workerId, leaseExpiresAt: { gt: new Date() }, connection: { status: "ENABLED" } },
+      where: { connectionId: source.id, workerId, leaseExpiresAt: { gt: new Date() }, connection: eligibleSource },
       data: { checkpointSummary: {
         ...summary as Prisma.InputJsonObject,
         logsConsumed: Number(summary.logsConsumed ?? 0) + logs.length,
@@ -270,7 +370,7 @@ export class PrismaSlsDetectionStore {
     const previous = object((await this.prisma.sLSConsumerState.findUnique({ where: { connectionId } }))?.checkpointSummary);
     const metrics = Object.fromEntries(["logsConsumed", "tasksCreated", "lastLogAt", "recentLogs"].filter((key) => key in previous).map((key) => [key, previous[key]])) as Prisma.InputJsonObject;
     const result = await this.prisma.sLSConsumerState.updateMany({
-      where: { connectionId, workerId, leaseExpiresAt: { gt: new Date() }, connection: { status: "ENABLED" } },
+      where: { connectionId, workerId, leaseExpiresAt: { gt: new Date() }, connection: eligibleSource },
       data: { consumerGroup, status, shardAssignments: [...assignments], checkpointSummary: { ...metrics, ...summary }, ...(status === "RUNNING" ? { lastHeartbeatAt: new Date() } : {}) },
     });
     if (result.count !== 1) throw new Error("SLS worker lost its connection lease");

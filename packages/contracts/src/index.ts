@@ -18,3 +18,4 @@ export * from "./domain.js";
 export * from "./dto.js";
 export * from "./errors.js";
 export * from "./data-source.js";
+export * from "./sls-workload.js";

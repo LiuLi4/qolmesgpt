@@ -72,7 +72,10 @@ test("HTTP clone ignores global SSH rewrites and authenticates with the configur
   process.env.GIT_CONFIG_GLOBAL = globalConfig;
   t.after(() => { if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previous; });
   const checkout = new GitRepositoryCheckout(root);
-  assert.equal((await checkout.prepare({ relativePath: "checkout", remoteUrl, branch: "main", token: "fixture-token" })).status, "READY");
+  const input = { relativePath: "checkout", remoteUrl, branch: "main", token: "fixture-token" };
+  const [first, second] = await Promise.all([checkout.prepare(input), checkout.prepare(input)]);
+  assert.equal(first.status, "READY");
+  assert.deepEqual(second, first);
   assert.ok(received.length >= 2);
   assert.ok(received.every((header) => header === authorization));
   assert.equal((await checkout.prepare({ relativePath: "checkout", remoteUrl, branch: "main", token: "fixture-token" })).status, "READY");
@@ -82,12 +85,17 @@ test("a Group Workspace enrolls every accessible descendant repository and prepa
   const workspace = { id: "workspace-1", groupId: "root-1", relativePath: "groups/workspace-1", status: "INITIALIZING" };
   const repositoryLinks = new Map<string, { workspaceId: string; projectId: string; active: boolean }>();
   const checkoutRecords = new Map<string, { id: string; relativePath: string; status: string }>();
+  let membershipVersion = 0;
   const fakePrisma = {
+    $transaction: async (callback: (tx: unknown) => Promise<unknown>) => callback(fakePrisma),
     gitLabGroup: { upsert: async ({ create }: { create: { connectionId: string; externalGroupId: string; fullPath: string } }) => ({ id: create.externalGroupId === "root-1" ? "root-1" : create.externalGroupId, ...create }) },
     groupWorkspace: {
       upsert: async () => workspace,
       findFirst: async () => ({ ...workspace, group: { externalGroupId: "root-1", fullPath: "acme/platform", connectionId: "connection-1", connection: { instanceUrl: "http://git.example" } } }),
-      updateMany: async () => ({ count: 1 }),
+      updateMany: async ({ data }: { data: { repositoryConfigVersion?: { increment: number } } }) => {
+        membershipVersion += data.repositoryConfigVersion?.increment ?? 0;
+        return { count: 1 };
+      },
     },
     project: { upsert: async ({ create }: { create: { externalProjectId: string; pathWithNamespace: string } }) => ({ id: `project-${create.externalProjectId}`, ...create }) },
     workspaceRepository: {
@@ -114,6 +122,7 @@ test("a Group Workspace enrolls every accessible descendant repository and prepa
   await service.synchronize("user-1", workspace.id);
   assert.deepEqual(prepared.sort(), ["groups/workspace-1/repositories/project-11", "groups/workspace-1/repositories/project-12"].sort());
   assert.equal(repositoryLinks.size, 2);
+  assert.equal(membershipVersion, 1);
   assert.deepEqual([...checkoutRecords.values()].map((item) => item.status), ["INITIALIZING", "INITIALIZING"]);
 });
 
@@ -126,4 +135,19 @@ test("Group Workspace checkout paths reject traversal and symlinks", async (t) =
   await mkdir(resolve(root, "groups"));
   await symlink(outside, resolve(root, "groups/link"));
   await assert.rejects(safeWorkspacePath(root, "groups/link/repo"), /symlinks/);
+});
+
+
+test("synchronization claim rejects a concurrent manual configuration committed after the initial read", async () => {
+  const prisma = {
+    groupWorkspace: {
+      findFirst: async () => ({ id: "w", repositoryConfigManaged: false, repositoryConfigVersion: 0 }),
+      updateMany: async ({where}: {where: Record<string,unknown>}) => {
+        assert.equal(where.repositoryConfigManaged,false);
+        assert.equal(where.repositoryConfigVersion,0);
+        return { count: 0 };
+      },
+    },
+  };
+  await assert.rejects(new GroupWorkspaceService(prisma as never,{} as never,"/unused").synchronize("u","w"),/already running/);
 });

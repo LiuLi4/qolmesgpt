@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 
-export const FINGERPRINT_WINDOW_MS = 15 * 60_000;
 export const REQUEST_WINDOW_MS = 60 * 60_000;
 export const AGGREGATION_DELAY_MS = 10_000;
 
@@ -14,7 +13,16 @@ export function logFields(record: Readonly<Record<string, unknown>>): Record<str
 }
 
 function identifier(value: unknown): string | null {
-  return typeof value === "string" && /^[A-Za-z0-9_.:/-]{1,200}$/.test(value) && !/^0+$/.test(value) ? value : null;
+  if (typeof value !== "string" || !/^[A-Za-z0-9_.:/-]{1,200}$/.test(value)) return null;
+  if (/^[0_.:/-]+$/.test(value) || /^(?:null|undefined|none|n[/-]?a|unknown|nil)$/i.test(value)) return null;
+  return value;
+}
+
+export function correlationIdentity(fields: Readonly<Record<string, unknown>>) {
+  const traceId = identifier(fields.traceId) ?? identifier(fields.trace_id);
+  const requestId = identifier(fields.requestId) ?? identifier(fields.request_id);
+  const correlationKey = traceId ? `trace:${traceId}` : requestId ? `request:${fields.service ?? ""}:${requestId}` : null;
+  return { traceId, requestId, correlationKey };
 }
 
 export function normalizeErrorMessage(message: string): string {
@@ -28,8 +36,6 @@ export function normalizeErrorMessage(message: string): string {
 
 export function aggregationIdentity(record: Readonly<Record<string, unknown>>) {
   const fields = logFields(record);
-  const traceId = identifier(fields.traceId ?? fields.trace_id);
-  const requestId = identifier(fields.requestId ?? fields.request_id);
   const service = String(fields.service ?? "");
   const component = String(fields.component ?? "");
   const error = fields.err ?? fields.error;
@@ -40,5 +46,5 @@ export function aggregationIdentity(record: Readonly<Record<string, unknown>>) {
     service, component, detail.type ?? detail.name ?? fields.errorType ?? "", fields.status ?? "",
     fields.method ?? "", fields.route ?? fields.routeTemplate ?? "", normalizeErrorMessage(message),
   ])).digest("hex");
-  return { traceId, requestId, fingerprint, correlationKey: traceId ? `trace:${traceId}` : requestId ? `request:${service}:${requestId}` : null };
+  return { ...correlationIdentity(fields), fingerprint };
 }

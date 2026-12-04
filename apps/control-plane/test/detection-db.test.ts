@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
-import { decryptSecret, encryptSecret } from "@qolmesgpt/security";
+import { encryptSecret } from "@qolmesgpt/security";
 import { isolatedDatabase } from "./database-fixture.ts";
 import { PrismaSlsDetectionStore } from "../dist/detection/prisma.js";
-import { PrismaSlsDataSourceWriter, PrismaSlsVerificationStore } from "../dist/integrations/sls/prisma.js";
-import { parseEncryptedSecret } from "../dist/integrations/gitlab/types.js";
 
 test("SLS detection persists deduplicated evidence and grouped tasks and rolls back failures", { skip: !process.env.DATABASE_URL }, async () => {
   const database = await isolatedDatabase(process.env.DATABASE_URL!);
@@ -18,59 +16,15 @@ test("SLS detection persists deduplicated evidence and grouped tasks and rolls b
       data: { userId: user.id, instanceUrl: "https://gitlab.example.test", authType: "PAT", accessTokenCiphertext: "fixture", credentialKeyVersion: "v1" },
     });
     const group = await prisma.gitLabGroup.create({ data: { connectionId: gitlab.id, externalGroupId: "1", fullPath: "test" } });
-    const project = await prisma.project.create({
-      data: { connectionId: gitlab.id, groupId: group.id, externalProjectId: "1", pathWithNamespace: "test/project", defaultBranch: "main", createdByUserId: user.id },
-    });
+    const workspace = await prisma.groupWorkspace.create({ data: { groupId: group.id, relativePath: "test", status: "READY", automationEnabled: true } });
     const connection = await prisma.dataSourceConnection.create({
       data: {
-        projectId: project.id, type: "ALIYUN_SLS", status: "ENABLED",
+        workspaceId: workspace.id, streamKey: "telemetry/staging", type: "ALIYUN_SLS", status: "ENABLED",
         configJson: { endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "telemetry", logstore: "staging" },
         credentialsCiphertext: JSON.stringify(encryptSecret(JSON.stringify({ accessKeyId: "id", accessKeySecret: "secret" }), "v1", { getKey: () => key })),
         credentialKeyVersion: "v1",
       },
     });
-    const verification = new PrismaSlsVerificationStore(prisma, {
-      encrypt: (value) => encryptSecret(value, "v1", { getKey: () => key }),
-      decrypt: (value) => decryptSecret(parseEncryptedSecret(value), { getKey: () => key }),
-    });
-    const savedConfig = {
-      endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "telemetry", logstore: "staging",
-      accessKeyId: "id", accessKeySecret: "secret",
-    };
-
-    const workspace = await prisma.groupWorkspace.create({ data: { groupId: group.id, relativePath: "groups/test", status: "READY" } });
-    const writer = new PrismaSlsDataSourceWriter(prisma, {
-      encrypt: (value) => encryptSecret(value, "v1", { getKey: () => key }),
-      decrypt: (value) => decryptSecret(parseEncryptedSecret(value), { getKey: () => key }),
-    }, "v1");
-    const firstSource = await writer.createForWorkspace(workspace.id, user.id, savedConfig);
-    const secondSource = await writer.createForWorkspace(workspace.id, user.id, { ...savedConfig, logstore: "other" });
-    assert.notEqual(firstSource.id, secondSource.id);
-    await writer.createForWorkspace(workspace.id, user.id, { ...savedConfig, logstore: "updated" }, secondSource.id);
-    const workspaceSources = await prisma.dataSourceConnection.findMany({ where: { workspaceId: workspace.id } });
-    assert.equal(workspaceSources.length, 2);
-    assert.equal((workspaceSources.find((item) => item.id === firstSource.id)?.configJson as any).logstore, "staging");
-    assert.equal((workspaceSources.find((item) => item.id === secondSource.id)?.configJson as any).logstore, "updated");
-    await assert.rejects(writer.createForWorkspace(workspace.id, user.id, savedConfig, randomUUID()), /not found/);
-
-    assert.equal(await verification.matchesConfig(connection.id, savedConfig), true);
-    assert.equal(await verification.matchesConfig(connection.id, { ...savedConfig, endpoint: "https://cn-beijing.log.aliyuncs.com" }), false);
-    assert.equal(await verification.matchesConfig(connection.id, { ...savedConfig, project: "other-project" }), false);
-    assert.equal(await verification.matchesConfig(connection.id, { ...savedConfig, accessKeySecret: "other-secret" }), false);
-    assert.equal(await verification.matchesConfig(randomUUID(), savedConfig), false);
-    assert.equal(await verification.canEnable(connection.id), false);
-    await verification.recordConnection(connection.id, { status: "passed", safeSummary: {} });
-    await verification.recordRead(connection.id, { status: "passed", records: [], safeSummary: {} });
-    assert.equal(await verification.canEnable(connection.id), true);
-    await verification.recordRead(connection.id, { status: "failed", records: [], safeSummary: {} });
-    assert.equal(await verification.canEnable(connection.id), false);
-    await verification.recordRead(connection.id, { status: "passed", records: [], safeSummary: {} });
-    await prisma.dataSourceConnection.update({ where: { id: connection.id }, data: { configJson: { endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "telemetry", logstore: "new-staging" } } });
-    assert.equal(await verification.canEnable(connection.id), false);
-    await assert.rejects(verification.enable(connection.id), /must both pass/);
-    await verification.recordConnection(connection.id, { status: "passed", safeSummary: {} });
-    await verification.recordRead(connection.id, { status: "passed", records: [], safeSummary: {} });
-    assert.deepEqual(await verification.enable(connection.id), { status: "ENABLED" });
     assert.equal(await store.claim(connection.id, "qolmesgpt-test", "worker-a"), true);
     assert.equal(await store.claim(connection.id, "qolmesgpt-test", "worker-b"), false);
     assert.equal(await store.renew(connection.id, "worker-a"), true);
@@ -95,19 +49,18 @@ test("SLS detection persists deduplicated evidence and grouped tasks and rolls b
     await assert.rejects(store.recordBatch(source, [{ sourcePositionKey: "x", record: { __time__: 1 } }], 0, "other-worker"), /lease/);
     await store.release(connection.id, "metrics-worker");
 
-    const invalidProject = await prisma.project.create({
-      data: { connectionId: gitlab.id, groupId: group.id, externalProjectId: "2", pathWithNamespace: "test/invalid", defaultBranch: "main", createdByUserId: user.id },
-    });
     const invalid = await prisma.dataSourceConnection.create({
       data: {
-        projectId: invalidProject.id, type: "ALIYUN_SLS", status: "ENABLED",
-        configJson: { endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "telemetry", logstore: "staging" },
+        workspaceId: workspace.id, streamKey: "telemetry/invalid", type: "ALIYUN_SLS", status: "ENABLED",
+        configJson: { endpoint: "https://cn-shanghai.log.aliyuncs.com", project: "telemetry", logstore: "invalid" },
         credentialsCiphertext: "corrupt", credentialKeyVersion: "v1",
       },
     });
     assert.deepEqual((await store.listEnabled()).map((item) => item.id), [connection.id]);
     assert.equal((await prisma.sLSConsumerState.findUnique({ where: { connectionId: invalid.id } }))?.status, "FAILED");
+    const workload = { "k8s.namespace.name": "test", "k8s.container.name": "api", "k8s.deployment.name": "api" };
     const record = {
+      ...workload,
       __time__: 1794818108,
       level: 50,
       service: "ec-saas",
@@ -122,8 +75,8 @@ test("SLS detection persists deduplicated evidence and grouped tasks and rolls b
     const events = await prisma.errorEvent.findMany({ where: { dataSourceConnectionId: connection.id }, orderBy: { sourcePositionKey: "asc" } });
     assert.equal(events[0]?.fingerprint, events[1]?.fingerprint);
     assert.doesNotMatch(JSON.stringify(events), /must-not-persist/);
-    assert.equal(await prisma.investigationTask.count({ where: { projectId: project.id, status: "INVESTIGATION_PENDING", priority: "HIGH" } }), 1);
-    assert.equal(await prisma.outboxMessage.count({ where: { eventType: "InvestigationRequested", task: { projectId: project.id } } }), 1);
+    assert.equal(await prisma.investigationTask.count({ where: { workspaceId: workspace.id, status: "INVESTIGATION_PENDING", priority: "HIGH" } }), 1);
+    assert.equal(await prisma.outboxMessage.count({ where: { eventType: "InvestigationRequested", task: { workspaceId: workspace.id } } }), 1);
 
     await store.persist(source, [{
       sourcePositionKey: "long-content",
@@ -144,15 +97,15 @@ test("SLS detection persists deduplicated evidence and grouped tasks and rolls b
 
     const many = Array.from({ length: 101 }, (_, index) => ({
       sourcePositionKey: `bulk-${index}`,
-      record: { __time__: index === 100 ? "invalid" : 1794818108, level: 50, msg: "bulk error" },
+      record: { ...workload, __time__: index === 100 ? "invalid" : 1794818108, level: 50, msg: "bulk error" },
     }));
     await assert.rejects(store.persist(source, many));
     assert.equal(await prisma.errorEvent.count({ where: { dataSourceConnectionId: connection.id } }), 104);
     const corrected = many.map((log) => ({ ...log, record: { ...log.record, __time__: 1794818108 } }));
     assert.equal(await store.persist(source, corrected), 0);
     assert.equal(await store.persist(source, corrected), 0);
-    assert.equal(await prisma.investigationTask.count({ where: { projectId: project.id } }), 4);
-    assert.equal(await prisma.outboxMessage.count({ where: { task: { projectId: project.id } } }), 4);
+    assert.equal(await prisma.investigationTask.count({ where: { workspaceId: workspace.id } }), 4);
+    assert.equal(await prisma.outboxMessage.count({ where: { task: { workspaceId: workspace.id } } }), 4);
 
     await assert.rejects(store.persist({ id: connection.id, projectId: randomUUID() }, [{ sourcePositionKey: "rollback", record }]));
     assert.equal(await prisma.errorEvent.count({ where: { dataSourceConnectionId: connection.id } }), 105);

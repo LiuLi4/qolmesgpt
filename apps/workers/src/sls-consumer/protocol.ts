@@ -1,3 +1,4 @@
+import { captureWorkloadField, workloadPrefix } from "@qolmesgpt/contracts";
 import { createHash, createHmac } from "node:crypto";
 import protobuf from "protobufjs";
 
@@ -111,18 +112,25 @@ function parseLogGroups(bytes: Uint8Array): Record<string, unknown>[] {
   return extractArray(result.logGroupList, []) as Record<string, unknown>[];
 }
 
+const slsMetadataFields = new Set(["__time__", "__time_ns_part__", "__source__", "__topic__"]);
+
 function flattenLogGroups(groups: readonly Record<string, unknown>[], shard: number, cursor: string): SlsPulledLog[] {
   const logs: SlsPulledLog[] = [];
   for (const groupValue of groups) {
     const group = object(groupValue);
+    const provenance: Record<string, string | number> = {};
     const tags = new Map<string, string>();
     for (const tagValue of extractArray(group.LogTags, [])) {
       const tag = object(tagValue);
-      if (typeof tag.Key === "string" && typeof tag.Value === "string") tags.set(`__tag__:${tag.Key}`, tag.Value);
+      if (typeof tag.Key === "string" && typeof tag.Value === "string") {
+        captureWorkloadField(provenance, "LogTags", tag.Key, tag.Value);
+        tags.set(`__tag__:${tag.Key}`, tag.Value);
+      }
     }
     for (const logValue of extractArray(group.Logs, [])) {
       const log = object(logValue);
       const record: Record<string, string | number> = {
+        ...provenance,
         __time__: Number(log.Time ?? 0),
         ...(typeof group.Topic === "string" ? { __topic__: group.Topic } : {}),
         ...(typeof group.Source === "string" ? { __source__: group.Source } : {}),
@@ -131,7 +139,11 @@ function flattenLogGroups(groups: readonly Record<string, unknown>[], shard: num
       for (const [key, value] of tags) record[key] = value;
       for (const contentValue of extractArray(log.Contents, [])) {
         const content = object(contentValue);
-        if (typeof content.Key === "string" && typeof content.Value === "string") record[content.Key] = content.Value;
+        if (typeof content.Key !== "string" || typeof content.Value !== "string") continue;
+        if (content.Key.startsWith(workloadPrefix)) continue;
+        captureWorkloadField(record, "Contents", content.Key, content.Value);
+        if (slsMetadataFields.has(content.Key) || content.Key.startsWith("__tag__:")) continue;
+        record[content.Key] = content.Value;
       }
       logs.push({ record, sourcePositionKey: `shard:${shard}:cursor:${cursor}:ordinal:${logs.length}` });
     }

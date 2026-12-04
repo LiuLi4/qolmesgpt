@@ -57,6 +57,7 @@ enum ConsumerStatus {
 }
 
 enum InvestigationTaskStatus {
+  PENDING_IDENTIFICATION
   INVESTIGATION_PENDING
   INVESTIGATING
   AWAITING_APPROVAL
@@ -173,6 +174,7 @@ model Project {
   createdBy         User                   @relation("ProjectCreator", fields: [createdByUserId], references: [id])
   workspace         ProjectWorkspace?
   dataSources       DataSourceConnection[]
+  originEvents      ErrorEvent[]           @relation("ErrorOriginProject")
   tasks             InvestigationTask[]
   workspaceMemberships WorkspaceRepository[]
   investigationTargets TaskRepository[]
@@ -198,7 +200,24 @@ model ProjectWorkspace {
   repairRuns    RepairRun[]
 }
 
+model SlsProjectConnection {
+  id                    String         @id @default(uuid()) @db.Uuid
+  workspaceId           String         @db.Uuid
+  endpoint              String
+  project               String
+  credentialsCiphertext String
+  credentialKeyVersion  String
+  workspace             GroupWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  sources               DataSourceConnection[]
+
+  @@unique([workspaceId, project])
+}
+
 model DataSourceConnection {
+  workloadMappings WorkloadRepositoryMap[]
+  slsConnectionId       String?                  @db.Uuid
+  streamKey             String?
+  slsConnection         SlsProjectConnection?    @relation(fields: [slsConnectionId], references: [id], onDelete: Restrict)
   id                    String                   @id @default(uuid()) @db.Uuid
   projectId             String?                  @db.Uuid
   workspaceId           String?                  @db.Uuid
@@ -216,6 +235,7 @@ model DataSourceConnection {
   consumerState         SLSConsumerState?
   errorEvents           ErrorEvent[]
 
+  @@unique([workspaceId, streamKey])
   @@unique([projectId, type])
   @@index([workspaceId, status])
   @@index([projectId, status])
@@ -249,6 +269,11 @@ model SLSConsumerState {
 }
 
 model ErrorEvent {
+  workloadKey String?
+  legacySourceOriginProjectId String? @db.Uuid
+  @@index([dataSourceConnectionId, workloadKey])
+  originProjectId        String?              @db.Uuid
+  originProject          Project?             @relation("ErrorOriginProject", fields: [originProjectId], references: [id], onDelete: SetNull)
   id                     String               @id @default(uuid()) @db.Uuid
   dataSourceConnectionId String               @db.Uuid
   sourcePositionKey      String
@@ -366,6 +391,12 @@ model OutboxMessage {
 }
 
 model GroupWorkspace {
+  displayName   String? @db.VarChar(100)
+  slsConnections SlsProjectConnection[]
+  repositoryConfigVersion Int @default(0)
+  repositoryConfigManaged Boolean @default(false)
+  repositoryGroups WorkspaceRepositoryGroup[]
+  automationEnabled Boolean                @default(true)
   id            String          @id @default(uuid()) @db.Uuid
   groupId       String          @unique @db.Uuid
   relativePath  String          @unique
@@ -382,7 +413,26 @@ model GroupWorkspace {
   tasks         InvestigationTask[]
 }
 
+model WorkspaceRepositoryGroup {
+  id String @id @default(uuid()) @db.Uuid
+  workspaceId String @db.Uuid
+  externalGroupId String
+  fullPath String
+  positionX Int @default(80)
+  positionY Int @default(80)
+  workspace GroupWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  repositories WorkspaceRepository[]
+  @@unique([workspaceId, externalGroupId])
+}
+
 model WorkspaceRepository {
+  checkoutPath String?
+  checkoutStatus WorkspaceStatus?
+  checkoutHeadSha String?
+  workloadMappings WorkloadRepositoryMap[]
+  investigationBranch String @default("main")
+  repositoryGroupId String? @db.Uuid
+  repositoryGroup WorkspaceRepositoryGroup? @relation(fields: [repositoryGroupId], references: [id], onDelete: SetNull)
   workspaceId String         @db.Uuid
   projectId   String         @db.Uuid
   active      Boolean        @default(true)
@@ -399,4 +449,20 @@ model TaskRepository {
   project   Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@id([taskId, projectId])
+}
+
+
+model WorkloadRepositoryMap {
+  workspaceId             String @db.Uuid
+  sourceId                String @db.Uuid
+  workloadKey             String
+  projectId               String @db.Uuid
+  branch                  String
+  repositoryConfigVersion Int
+  evidence                Json
+  verifiedAt              DateTime @default(now()) @db.Timestamptz(6)
+  repository              WorkspaceRepository @relation(fields: [workspaceId, projectId], references: [workspaceId, projectId], onDelete: Cascade)
+  source                  DataSourceConnection @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, sourceId, workloadKey])
 }

@@ -4,8 +4,8 @@ export function controlPlaneStatus(): { adapter: string } {
 
 export { PrismaSlsDetectionStore } from "./detection/prisma.js";
 export type { EnabledSlsSource, DetectionLog } from "./detection/prisma.js";
-export { classifySlsError } from "./integrations/sls/classifier.js";
-export { aggregationIdentity, normalizeErrorMessage, logFields, FINGERPRINT_WINDOW_MS, REQUEST_WINDOW_MS } from "./detection/aggregation.js";
+export { classifySlsError, defaultSlsErrorRules } from "./integrations/sls/classifier.js";
+export { aggregationIdentity, normalizeErrorMessage, logFields, REQUEST_WINDOW_MS } from "./detection/aggregation.js";
 export { createSlsDetectionRuntime } from "./detection/runtime.js";
 export { PrismaInvestigationStore } from "./investigation/prisma.js";
 export type { InvestigationJob, InvestigationResult } from "./investigation/prisma.js";
@@ -19,11 +19,21 @@ export { PrismaWorkspaceLeaseManager } from "./approvals/workspace-lease.js";
 export { createRepairRuntime } from "./approvals/runtime.js";
 export { PrismaClient } from "./generated/prisma/client.js";
 export { PrismaPg } from "@prisma/adapter-pg";
-export { PrismaSlsDataSourceWriter, PrismaSlsVerificationStore } from "./integrations/sls/prisma.js";
 export { PrismaGitLabConnectionStore, PrismaOAuthStateStore } from "./integrations/gitlab/prisma.js";
 export { GitLabService } from "./integrations/gitlab/service.js";
 export { FetchGitLabOAuthClient } from "./integrations/gitlab/oauth.js";
 export { gitBeakerApiFactory } from "./integrations/gitlab/gitbeaker.js";
-export { DataSourceRoutes } from "./routes/data-sources.js";
 
 export { GitRepositoryCheckout, GroupWorkspaceService } from "./workspace/group.js";
+
+export { WorkspaceAutomationService } from "./workspace/automation.js";
+
+export { packInvestigationEvidence, prioritizeEvidence } from "./investigation/evidence.js";
+export type { EvidenceSummary } from "./investigation/evidence.js";
+
+export { WorkspaceRepositoryService } from "./workspace/repositories.js";
+
+export type { RepositoryVersion } from "./investigation/repositories.js";
+
+export { WorkspaceLogSources, slsCredentials } from "./integrations/sls/workspace-sources.js";
+export { SlsRequestError } from "./integrations/sls/scope.js";

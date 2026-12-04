@@ -1,4 +1,8 @@
-const logoSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none"><circle cx="14" cy="14" r="10" stroke="#171717" stroke-width="3"/><path d="m21.5 21.5 6 6M8 15h4l2-5 3 9 2-4h2" stroke="#171717" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+import { taskFilters } from "./task-filters.js";
+import { workbenchIcon, workbenchNavigation, workbenchStyles } from "./workbench.js";
+import { createSharedSources, logSourceName, sharedSourcesMarkup, sharedSourcesStyles } from "./shared-sources.js";
+import { designerStyles, workspaceRail, designerMarkup, designerScript } from "./workspace-designer.js";
+const logoSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none"><circle cx="14" cy="14" r="10" stroke="currentColor" stroke-width="3"/><path d="m21.5 21.5 6 6M8 15h4l2-5 3 9 2-4h2" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 export const page = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -6,36 +10,49 @@ export const page = String.raw`<!doctype html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>QolmesGPT 控制室</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(logoSvg)}" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(logoSvg.replaceAll("currentColor", "#4657da"))}" />
 <style>
-:root{--font-ui:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;--text:#171717;--muted:#525252;--border:#e5e5e5;--surface:#fff;--subtle:#f7f7f7;font-family:var(--font-ui);font-size:14px;line-height:1.6;color:var(--text);background:var(--surface);color-scheme:light;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+:root{font-family:var(--font-ui);font-size:14px;line-height:1.6;color:var(--text);background:var(--surface);color-scheme:light;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;min-height:100vh;background:var(--surface)}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{cursor:default;opacity:.55}button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--text);outline-offset:3px}h1,h2,h3,p{margin-top:0}h1,h2,h3{line-height:1.3;text-wrap:balance}small{font-size:12px;line-height:1.6;color:var(--muted)}.muted{color:var(--muted);text-wrap:pretty}
-.shell{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh}.sidebar{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;padding:28px 16px;border-right:1px solid var(--border);background:var(--surface)}.brand{display:flex;gap:12px;align-items:center;margin:0 12px 36px}.brand-mark{width:36px;height:36px;display:grid;place-items:center;flex-shrink:0}.brand-mark svg{display:block;width:36px;height:36px}.brand h1{font-size:16px;margin:0}.brand p{font-size:12px;color:var(--muted);margin:3px 0 0}.nav{display:grid;gap:6px}.nav button{border:0;background:transparent;text-align:left;padding:12px 14px;border-radius:8px;white-space:nowrap}.nav button:hover{background:var(--subtle)}.nav button.active{background:#f0f0f0;font-weight:600;box-shadow:inset 2px 0 var(--text)}.sidebar-foot{margin:auto 12px 0;color:var(--muted);font-size:12px}
+.shell{display:grid;min-height:100vh}.sidebar{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;border-right:1px solid var(--border)}.brand-mark{display:grid;place-items:center}.nav button{border:0;font:inherit}
 .main{padding:32px 36px 56px;max-width:1600px;width:100%;min-width:0}.topbar{display:flex;justify-content:space-between;align-items:center;gap:24px;margin-bottom:32px}.topbar .top-actions{align-self:center}.topbar .button,.topbar .pill,.workspace-switcher select{height:44px;min-height:44px}.topbar .pill{border-radius:8px}.workspace-switcher select{font-size:16px}.eyebrow{font-size:12px;font-weight:600;letter-spacing:.06em;color:var(--muted)}.topbar h2{font-size:28px;margin:8px 0 10px;letter-spacing:-.02em}.topbar .muted{max-width:58ch}.top-actions{display:flex;gap:10px;align-items:center;flex-shrink:0}.pill{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--border);border-radius:999px;padding:6px 10px;font-size:12px;white-space:nowrap}.dot{width:6px;height:6px;border-radius:50%;background:var(--text)}
-.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid #d4d4d4;background:var(--surface);border-radius:8px;padding:9px 14px;min-height:40px;white-space:nowrap;transition:background-color .15s,transform .12s}.button:hover:not(:disabled){background:#f2f2f2}.button:active:not(:disabled){transform:scale(.96)}.button.primary{border-color:var(--text);font-weight:600;background:var(--subtle)}.button.ghost{background:var(--surface)}.icon-button{padding:8px 12px;min-width:40px;font-size:18px}.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.grid{display:grid;gap:16px}.stats{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:20px}.card{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:24px}.stat-label,.stat-note{font-size:12px;color:var(--muted)}.stat-value{font-size:30px;line-height:1.3;font-weight:600;margin:12px 0 6px;font-variant-numeric:tabular-nums}.columns{grid-template-columns:1.35fr .9fr}.section-title{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.section-title h3{font-size:16px;margin:0}.section-title span{font-size:12px;color:var(--muted)}.table{display:grid;gap:2px}.row{display:grid;grid-template-columns:1.15fr .85fr .7fr .7fr;gap:12px;align-items:center;padding:14px 0;border-bottom:1px solid var(--border);font-size:13px;overflow-wrap:anywhere}.row:last-child{border-bottom:0}.row.head{color:var(--muted);font-size:12px;padding-top:0}.status{display:inline-flex;justify-content:center;align-items:center;border:1px solid #d4d4d4;background:var(--subtle);border-radius:999px;padding:3px 9px;font-size:12px;width:max-content;white-space:nowrap}.status.bad{border-style:dashed}.status.warn{border-color:#a3a3a3}.status.ok{border-color:#a3a3a3}.timeline{display:grid;gap:16px}.timeline-item{display:grid;grid-template-columns:10px 1fr;gap:11px}.timeline-dot{width:7px;height:7px;border-radius:50%;margin-top:7px;background:var(--text)}.timeline-item strong{font-size:14px}.timeline-item p{font-size:12px;color:var(--muted);margin:3px 0 0}
+.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid #d4d4d4;background:var(--surface);border-radius:8px;padding:9px 14px;min-height:40px;white-space:nowrap;transition:background-color .15s,transform .12s}.button:hover:not(:disabled){background:#f2f2f2}.button:active:not(:disabled){transform:scale(.96)}.button.primary{border-color:var(--text);font-weight:600;background:var(--subtle)}.button.ghost{background:var(--surface)}.icon-button{padding:8px 12px;min-width:40px;font-size:18px}.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.grid{display:grid;gap:16px}.stats{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:20px}.card{border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:24px}.stat-label,.stat-note{font-size:12px;color:var(--muted)}.stat-value{font-size:30px;line-height:1.3;font-weight:600;margin:12px 0 6px;font-variant-numeric:tabular-nums}.columns{grid-template-columns:1.35fr .9fr}.section-title{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:20px}.section-title h3{font-size:16px;margin:0}.section-title span{font-size:12px;color:var(--muted)}.table{display:grid;gap:2px}.row{display:grid;grid-template-columns:1.15fr .85fr .7fr;gap:12px;align-items:center;padding:14px 0;border-bottom:1px solid var(--border);font-size:13px;overflow-wrap:anywhere}.row:last-child{border-bottom:0}.row.head{color:var(--muted);font-size:12px;padding-top:0}.status{display:inline-flex;justify-content:center;align-items:center;border:1px solid #d4d4d4;background:var(--subtle);border-radius:999px;padding:3px 9px;font-size:12px;width:max-content;white-space:nowrap}.status.bad{border-style:dashed}.status.warn{border-color:#a3a3a3}.status.ok{border-color:#a3a3a3}.timeline{display:grid;gap:16px}.timeline-item{display:grid;grid-template-columns:10px 1fr;gap:11px}.timeline-dot{width:7px;height:7px;border-radius:50%;margin-top:7px;background:var(--text)}.timeline-item strong{font-size:14px}.timeline-item p{font-size:12px;color:var(--muted);margin:3px 0 0}
 .workspace{display:flex;justify-content:space-between;gap:18px;align-items:center;min-width:0}.workspace>div{min-width:0}.workspace+.workspace{margin-top:16px;padding-top:16px;border-top:1px solid var(--border)}.workspace-name{font-size:16px;font-weight:600;overflow-wrap:anywhere}.workspace-meta{font-size:12px;color:var(--muted);margin-top:6px;overflow-wrap:anywhere}.workspace-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:20px}.workspace-header h3{font-size:16px;margin:0 0 4px}.workspace-header p{font-size:13px;color:var(--muted);margin:0}.workspace-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:18px;align-items:start}.workspace-card{border:1px solid var(--border);border-radius:12px;padding:24px;min-width:0;background:var(--surface)}.workspace-card-head{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;margin-bottom:20px}.workspace-card h4{font-size:16px;line-height:1.5;margin:0;overflow-wrap:anywhere}.workspace-card .workspace-facts{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;margin-bottom:18px}.workspace-card .workspace-facts span{color:var(--muted)}.workspace-card .toolbar{margin-top:20px}.repository-list{margin-top:18px;border-top:1px solid var(--border);padding-top:14px}.repository-list summary{cursor:pointer;font-size:13px}.repository-list ul{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:10px}.repository-list li{display:flex;justify-content:space-between;gap:12px;font-size:12px;align-items:flex-start;overflow-wrap:anywhere}.repository-list li>span:first-child{min-width:0}.progress{height:4px;background:var(--border);border-radius:4px;margin-top:10px;overflow:hidden}.progress i{display:block;height:100%;background:var(--text)}
 .view{display:none}.view.active{display:block}.source-card{display:grid;grid-template-columns:1fr auto;gap:18px;align-items:center;margin-bottom:8px}.source-logo{width:44px;height:44px;border-radius:10px;display:grid;place-items:center;background:var(--subtle);border:1px solid var(--border);font-weight:600;flex-shrink:0}.source-main{display:flex;gap:14px;align-items:center;min-width:0}.source-title{font-size:16px;font-weight:600}.source-sub{font-size:12px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:20px}.field{display:grid;gap:7px;align-content:start;min-width:0}.field label{font-size:13px;font-weight:500}.field input,.field select{width:100%;min-width:0;border:1px solid #d4d4d4;border-radius:8px;background:var(--surface);padding:10px 12px;min-height:44px}.field input:focus,.field select:focus{outline:2px solid var(--text);outline-offset:2px}.field input:disabled,.field select:disabled{background:var(--subtle)}.notice{margin-top:18px;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--subtle);font-size:13px;overflow-wrap:anywhere}.task-row{display:grid;grid-template-columns:1.1fr 1.8fr .75fr .8fr auto;gap:14px;align-items:center;padding:16px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}.task-row:last-child{border:0}.task-id{font-size:13px;font-weight:600}.task-title{font-size:14px}.task-project{font-size:12px;color:var(--muted);margin-top:3px}.empty{padding:40px 24px;text-align:center;color:var(--muted);border:1px dashed #d4d4d4;border-radius:12px}.toast{position:fixed;right:24px;bottom:24px;background:var(--surface);border:1px solid var(--border);color:var(--text);padding:12px 16px;border-radius:10px;font-size:13px;box-shadow:0 4px 24px #00000014;opacity:0;pointer-events:none;transition:opacity .15s;max-width:calc(100vw - 48px);z-index:5}.toast.show{opacity:1}
 .workspace-dialog{width:min(640px,calc(100vw - 32px));max-height:calc(100dvh - 48px);padding:28px;border:1px solid var(--border);border-radius:16px;background:var(--surface);color:var(--text);box-shadow:0 12px 48px #0000001a;overflow:auto}.workspace-dialog::backdrop{background:#00000040}.dialog-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:8px}.dialog-header h2{margin:0;font-size:22px;letter-spacing:-.02em}.dialog-description{font-size:13px;max-width:60ch}.auth-section{padding-top:20px}.auth-section .field+.field{margin-top:18px}.auth-section .toolbar{margin-top:20px}.dialog-footer{display:flex;justify-content:space-between;gap:12px;align-items:center;border-top:1px solid var(--border);padding-top:20px;margin-top:24px}.dialog-footer small{max-width:38ch}.dialog-status{display:flex;gap:10px;align-items:flex-start}.dialog-status[data-state="error"]{border-color:#737373}.dialog-status[data-state="success"]{border-color:var(--text)}.dialog-status[data-state="progress"]::before{content:"";width:14px;height:14px;margin-top:3px;flex-shrink:0;border:2px solid #d4d4d4;border-top-color:var(--text);border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 @media(max-width:1150px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.columns{grid-template-columns:1fr}.topbar{flex-wrap:wrap}.top-actions{margin-left:auto}.main{padding:28px}}
-@media(max-width:740px){.shell{display:block}.sidebar{position:static;height:auto;border-right:0;border-bottom:1px solid var(--border);padding:16px}.brand{margin:0 0 16px}.nav{display:flex;overflow:auto}.nav button{padding:10px 12px}.sidebar-foot{display:none}.main{padding:24px 16px 40px}.topbar{gap:18px;margin-bottom:24px}.topbar h2{font-size:24px}.top-actions{width:100%;margin:0;flex-wrap:wrap}.top-actions .pill{margin-right:auto}.stats{grid-template-columns:1fr 1fr}.row{grid-template-columns:1.2fr .8fr;gap:8px}.row>*:nth-child(n+3){display:none}.source-card{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}.field input,.field select{font-size:16px}.card,.workspace-card{padding:20px}.workspace-header{align-items:flex-start}.workspace-grid{grid-template-columns:1fr}.task-row{grid-template-columns:1fr auto}.task-row>*:nth-child(n+3){display:none}.workspace-dialog{padding:20px;max-height:calc(100dvh - 32px)}.dialog-footer{align-items:flex-start;flex-direction:column}.workspace{flex-wrap:wrap}}
+@media(max-width:740px){.shell{display:block}.main{padding:24px 16px 40px}.topbar{gap:18px;margin-bottom:24px}.topbar h2{font-size:24px}.top-actions{width:100%;margin:0;flex-wrap:wrap}.top-actions .pill{margin-right:auto}.stats{grid-template-columns:1fr 1fr}.row{grid-template-columns:1.2fr .8fr;gap:8px}.row>*:nth-child(n+3){display:none}.source-card{grid-template-columns:1fr}.form-grid{grid-template-columns:1fr}.field input,.field select{font-size:16px}.card,.workspace-card{padding:20px}.workspace-header{align-items:flex-start}.workspace-grid{grid-template-columns:1fr}.task-row{grid-template-columns:1fr auto}.task-row>*:nth-child(n+3){display:none}.workspace-dialog{padding:20px;max-height:calc(100dvh - 32px)}.dialog-footer{align-items:flex-start;flex-direction:column}.workspace{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-.workspace-switcher{min-width:0;max-width:100%}.workspace-switcher label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}.workspace-switcher select{font:inherit;font-size:22px;font-weight:600;border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:8px 32px 8px 12px;max-width:100%;width:360px;min-height:48px}.topbar .workspace-switcher select{height:44px;min-height:44px;font-size:16px}.workspace-switcher h2{font-size:13px;font-weight:400;color:var(--muted);margin:8px 0 0}.monitor-bar{margin-bottom:28px}.monitor-facts{display:flex;flex-wrap:wrap;gap:8px 24px;font-size:12px;color:var(--muted);margin:12px 0}.task-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:18px;align-items:start}.task-card{cursor:pointer;border:1px solid var(--border);border-radius:12px;padding:22px;min-width:0}.task-card:hover,.task-card:focus-visible{border-color:#737373;outline-offset:3px}.task-card-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;gap:12px}.task-card h4{font-size:16px;line-height:1.5;margin:18px 0 8px;overflow-wrap:anywhere}.log-preview{font-size:13px;color:var(--muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.task-meta{display:grid;gap:4px;font-size:12px;color:var(--muted);margin:16px 0}.recent-logs{margin-top:14px}.log-line{display:grid;grid-template-columns:160px 36px minmax(0,1fr);gap:10px;font-size:12px;padding:10px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}#history-panel{padding-top:20px}button[aria-pressed="true"]{border-color:var(--text);font-weight:600;background:var(--subtle)}@media(max-width:740px){.log-line{grid-template-columns:1fr 36px}.log-line>span:last-child{grid-column:1/-1}.task-grid{grid-template-columns:1fr}.workspace-switcher{width:100%}.workspace-switcher select{width:100%}}
+.workspace-switcher{min-width:0;max-width:100%}.workspace-switcher label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}.workspace-switcher select{font:inherit;font-size:22px;font-weight:600;border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:8px 32px 8px 12px;max-width:100%;width:360px;min-height:48px}.topbar .workspace-switcher select{height:44px;min-height:44px;font-size:16px}.workspace-switcher h2{font-size:13px;font-weight:400;color:var(--muted);margin:8px 0 0}.monitor-bar{margin-bottom:28px}.monitor-facts{display:flex;flex-wrap:wrap;gap:8px 24px;font-size:12px;color:var(--muted);margin:12px 0}.task-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:18px;align-items:stretch}.task-card{cursor:pointer;border:1px solid var(--border);border-radius:12px;padding:22px;min-width:0}.task-card:hover,.task-card:focus-visible{border-color:#737373;outline-offset:3px}.task-card-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;gap:12px}.task-card h4{font-size:16px;line-height:1.5;margin:18px 0 8px;overflow-wrap:anywhere}.log-preview{font-size:13px;color:var(--muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.task-meta{display:grid;gap:4px;font-size:12px;color:var(--muted);margin:16px 0}.recent-logs{margin-top:14px}.log-line{display:grid;grid-template-columns:160px 36px minmax(0,1fr);gap:10px;font-size:12px;padding:10px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}#history-panel{padding-top:20px}button[aria-pressed="true"]{border-color:var(--text);font-weight:600;background:var(--subtle)}@media(max-width:740px){.log-line{grid-template-columns:1fr 36px}.log-line>span:last-child{grid-column:1/-1}.task-grid{grid-template-columns:1fr}.workspace-switcher{width:100%}.workspace-switcher select{width:100%}}
+
+.workspace-context{flex:1;min-width:0}.context-selectors{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}.workspace-context .workspace-switcher{width:auto;min-width:0}.workspace-context .workspace-switcher select{width:100%;height:44px;min-height:44px;font-size:14px}.topbar .workspace-context h2{font-size:13px;font-weight:400;color:var(--muted);margin:8px 0 0}.recent-log-title{font-size:13px;font-weight:600;margin:0 0 8px}.log-storage-note{font-size:12px;margin:0}.monitor-bar .section-title{flex-wrap:wrap;gap:8px}@media(max-width:1150px){.topbar .workspace-context{flex-basis:100%}}@media(max-width:740px){.context-selectors{gap:12px}.workspace-context .workspace-switcher select{font-size:16px}}
+
+.task-detail-dialog{width:min(1280px,calc(100vw - 48px));padding:24px}.task-detail-header{align-items:flex-start}.task-detail-header>div{min-width:0}.task-detail-header h3{font-size:20px;margin:0}.task-detail-id{font-size:12px;color:var(--muted);margin:6px 0 0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.task-detail-toolbar{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin:20px 0}.task-detail-toolbar p{font-size:12px;white-space:pre-line;margin:0;overflow-wrap:anywhere}.task-detail-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}.task-detail-pane{border:1px solid var(--border);border-radius:10px;min-width:0;overflow:hidden}.task-detail-pane>h4{font-size:14px;margin:0;padding:14px 16px;border-bottom:1px solid var(--border);background:var(--subtle)}.task-pane-content{padding:16px;max-height:calc(100dvh - 280px);overflow:auto;overscroll-behavior:contain}.task-pane-content pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;line-height:1.8;margin:0}.task-pane-content h5{font-size:13px;margin:24px 0 12px}@media(max-width:700px){.task-detail-dialog{width:calc(100vw - 24px);padding:16px}.task-detail-layout{grid-template-columns:1fr}.task-pane-content{max-height:45dvh}.task-detail-toolbar{flex-wrap:wrap}}
+
+.automation-toggle{font-size:12px}.switch-track{display:inline-block;position:relative;width:28px;height:16px;flex-shrink:0;border-radius:10px;background:#d4d4d4;transition:background-color .15s}.switch-track::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:transform .15s}.automation-toggle[aria-checked="true"] .switch-track{background:var(--text)}.automation-toggle[aria-checked="true"] .switch-track::after{transform:translateX(12px)}
+${designerStyles}
+${sharedSourcesStyles}
+.topbar:has(#close-workspace-setup:not([hidden])){flex-wrap:wrap;container-type:inline-size}
+.topbar:has(#close-workspace-setup:not([hidden])) .workspace-context{flex-basis:100%}
+.top-actions:has(> #close-workspace-setup:not([hidden])){display:grid;grid-template-columns:auto minmax(0,1fr) auto;width:100%}
+.top-actions:has(> #close-workspace-setup:not([hidden])) #automation-toggle{justify-self:end}
+@container (max-width:440px){
+  .top-actions:has(> #close-workspace-setup:not([hidden])) #refresh{grid-column:3;grid-row:1}
+  .top-actions:has(> #close-workspace-setup:not([hidden])) #automation-toggle{grid-column:1/-1;grid-row:2}
+}
+${workbenchStyles}
 </style>
 </head>
 <body>
-<div class="shell">
-<aside class="sidebar"><div class="brand"><div class="brand-mark" aria-hidden="true">${logoSvg}</div><div><h1>QolmesGPT</h1><p>Log intelligence control room</p></div></div>
-<nav class="nav" aria-label="主导航"><button class="active" data-view="overview">总览</button><button data-view="projects">项目与 Workspace</button><button data-view="sources">数据源</button><button data-view="approvals">审批与修复</button></nav><div class="sidebar-foot">GitLab · SLS · HolmesGPT</div></aside>
-<main class="main"><div class="topbar"><div class="workspace-switcher"><label for="active-workspace">当前 Workspace</label><select id="active-workspace" aria-label="切换 Workspace"><option value="">正在加载…</option></select><h2 id="page-title">Workspace 调查任务</h2></div><div class="top-actions"><span class="pill"><i class="dot"></i>服务运行中</span><button class="button ghost" id="refresh">刷新数据</button><button class="button primary" id="new-workspace" hidden><span aria-hidden="true">＋</span>新建 Workspace</button></div></div>
-<section class="view active" id="overview"><div class="grid stats"><div class="card"><div class="stat-label">接入项目</div><div class="stat-value" id="stat-projects">2</div><div class="stat-note">均已建立独立 workspace</div></div><div class="card"><div class="stat-label">检测数据源</div><div class="stat-value" id="stat-sources">1</div><div class="stat-note">Aliyun SLS</div></div><div class="card"><div class="stat-label">待审批修复</div><div class="stat-value" id="stat-approvals">1</div><div class="stat-note">需要 Group Developer 审批</div></div><div class="card"><div class="stat-label">最近 24h 错误</div><div class="stat-value" id="stat-errors">14</div><div class="stat-note">按日志发生时间统计</div></div></div>
-<div class="grid columns"><div class="card"><div class="section-title"><h3>项目与检测状态</h3><span>实时同步</span></div><div class="table" id="project-table"></div></div><div class="card"><div class="section-title"><h3>最近活动</h3><span>UTC+8</span></div><div class="timeline" id="activity"></div></div></div></section>
-<section class="view" id="projects"><div class="monitor-bar card"><div class="section-title"><h3>实时日志检测</h3><span id="live-updated" role="status">每 5 秒自动刷新</span></div><div class="field" style="max-width:420px;margin-bottom:16px"><label for="monitor-source">选择日志数据源</label><select id="monitor-source"></select></div><div id="workspace-monitor" role="status" aria-live="polite">正在加载检测状态…</div><div class="toolbar" style="margin-top:16px"><button class="button" id="configure-current">配置数据源</button><button class="button ghost" id="show-history">补查历史日志</button></div><details class="repository-list"><summary>最近读取的日志</summary><div id="recent-logs" class="recent-logs"></div></details><div id="history-panel" hidden><p class="muted">首次消费从启用时间开始。补查会为指定时间范围内的错误生成任务，并按日志位置去重；单次最多 24 小时。</p><div class="form-grid"><div class="field"><label for="history-from">开始时间（本地时间）</label><input id="history-from" type="datetime-local" /></div><div class="field"><label for="history-to">结束时间（本地时间）</label><input id="history-to" type="datetime-local" /></div></div><div class="toolbar" style="margin-top:16px"><button class="button" id="run-history">开始补查</button><span id="history-result" role="status" aria-live="polite"></span></div></div></div><div class="workspace-header"><div><h3>调查任务</h3><p id="task-count">正在加载任务…</p></div><div class="toolbar"><button class="button" id="filter-all" aria-pressed="true">全部</button><button class="button ghost" id="filter-open" aria-pressed="false">进行中</button></div></div><div id="task-list" class="task-grid"></div><dialog class="workspace-dialog" id="task-detail" aria-labelledby="task-detail-title"><div class="section-title"><h3 id="task-detail-title">调查详情</h3><button class="button ghost" id="close-task-detail" aria-label="关闭调查详情">关闭</button></div><div class="toolbar" style="margin-bottom:16px"><button class="button" id="retry-investigation">重新调查</button></div><pre id="task-detail-content" style="white-space:pre-wrap;overflow:auto;font:inherit;margin:0"></pre></dialog></section>
-<section class="view" id="sources"><div class="card"><div class="section-title"><h3>Workspace 数据源</h3><button class="button primary" id="add-source">＋ 新建数据源</button></div><div id="source-list"></div></div><div class="card" style="margin-top:16px"><div class="section-title"><h3>数据源配置</h3><span>通用 DataSource Adapter</span></div><div class="source-card"><div class="source-main"><div class="source-logo">SLS</div><div><div class="source-title">阿里云日志服务</div><div class="source-sub" id="sls-source-summary">pyxis-telemetry-log / pyxis-trace-staging · cn-shanghai</div></div></div><span class="status warn" id="source-status">未连接</span></div><div class="form-grid"><div class="field"><label for="sls-workspace-id">Group Workspace</label><select id="sls-workspace-id"><option value="">加载中…</option></select></div><div class="field"><label for="sls-project">SLS Project</label><input id="sls-project" value="pyxis-telemetry-log" /></div><div class="field"><label for="sls-logstore">Logstore</label><input id="sls-logstore" value="pyxis-trace-staging" /></div><div class="field"><label for="sls-endpoint">Endpoint</label><input id="sls-endpoint" value="https://cn-shanghai.log.aliyuncs.com" /></div><div class="field"><label for="sls-access-key-id">AccessKey ID（可留空，使用服务端环境变量）</label><input id="sls-access-key-id" autocomplete="off" /></div><div class="field"><label for="sls-access-key-secret">AccessKey Secret（不会回显）</label><input id="sls-access-key-secret" type="password" autocomplete="new-password" /></div><div class="field"><label for="sls-group">Consumer Group（消费组）</label><input id="sls-group" value="qolmesgpt-staging" /><small>记录日志读取进度，重启后继续读取。建议保留自动生成的名称，与其他系统使用不同消费组。</small></div></div><div class="toolbar" style="margin-top:16px"><button class="button primary" id="verify-sls">测试连接与读取日志</button><button class="button ghost" id="save-sls">保存配置</button></div><div class="notice" id="source-result" role="status" aria-live="polite">凭据由服务端环境变量或密钥存储提供，浏览器不会显示 Secret。测试会验证 Project、Logstore 和 Consumer Group 的读取权限。</div><div class="notice" id="detection-detail" role="status" aria-live="polite">尚未开始检测</div><div class="toolbar" style="margin-top:16px"><button class="button ghost" id="view-sls-tasks">查看调查任务</button></div></div></section>
-<section class="view" id="approvals"><div class="card"><div class="section-title"><h3>审批与修复</h3><span>单人审批 · Group Developer+</span></div><div class="notice">修复 Worker 只会在人工审批后运行。执行结果会回写任务卡片，并创建 GitLab Merge Request。</div><div id="approval-list" style="margin-top:16px"></div></div></section>
-</main></div>
-<dialog class="workspace-dialog" id="workspace-dialog" aria-labelledby="workspace-dialog-title" aria-describedby="workspace-dialog-description">
-<div class="dialog-header"><h2 id="workspace-dialog-title">新建 Workspace</h2><button class="button icon-button" id="close-workspace-dialog" aria-label="关闭新建 Workspace">×</button></div>
-<p class="muted dialog-description" id="workspace-dialog-description">选择 GitLab Group，包含子 Group 中当前账号可访问的仓库，每个仓库保留独立 checkout。</p>
+<div class="shell" id="app-shell">
+<aside class="sidebar"><div class="brand" title="QolmesGPT"><div class="brand-mark" aria-hidden="true">${logoSvg}</div></div>
+<nav class="nav" aria-label="主导航">${workbenchNavigation}</nav></aside>
+${workspaceRail}
+<main class="main"><div class="topbar"><div class="workspace-context"><h1 class="product-name" lang="en">QolmesGPT</h1><div class="context-selectors"><div class="workspace-switcher"><label for="active-workspace">当前 Workspace</label><select id="active-workspace" aria-label="切换 Workspace"><option value="">正在加载…</option></select></div></div><h2 id="page-title">运行总览</h2></div>
+<div class="top-actions"><button class="button ghost" id="close-workspace-setup" hidden>返回 Workspace</button><button class="button automation-toggle" id="automation-toggle" role="switch" aria-checked="false" aria-label="AI 自动读取日志" title="控制当前 Workspace 的所有日志数据源读取与 AI 调查" disabled><span class="switch-track" aria-hidden="true"></span><span id="automation-label">AI 自动读取日志：加载中</span></button><button class="button ghost" id="refresh">${workbenchIcon("refresh")}刷新数据</button></div></div>
+<section class="view active" id="projects"><section class="card workspace-create-page" id="workspace-create-page" hidden aria-labelledby="workspace-create-title">
+<div class="dialog-header"><h2 id="workspace-create-title" tabindex="-1">第一步：连接 GitLab</h2></div>
+<div id="workspace-gitlab-step"><p class="muted dialog-description" id="workspace-create-description">选择 GitLab Group，包含子 Group 中当前账号可访问的仓库，每个仓库保留独立 checkout。</p>
 <div id="workspace-setup"><div class="auth-section"><div class="field"><label for="gitlab-instance">GitLab 实例</label><input id="gitlab-instance" value="http://git.quantgroup.cn" type="url" /><small id="gitlab-transport-hint">当前实例使用 HTTP。Token 和仓库内容会明文传输，请仅在可信内网或 VPN 中连接。</small></div>
 <div class="field"><label for="gitlab-auth-method">连接方式</label><select id="gitlab-auth-method"><option value="pat">Personal Access Token（PAT）</option><option value="oauth">OAuth 2.0</option></select></div>
 <div class="field" id="gitlab-pat-field"><label for="gitlab-pat">Personal Access Token</label><input id="gitlab-pat" type="password" autocomplete="new-password" /><small>Token 仅发送到当前 QolmesGPT 服务端，并加密保存。</small></div>
@@ -44,97 +61,328 @@ export const page = String.raw`<!doctype html>
 <div class="form-grid" id="gitlab-picker" hidden><div class="field"><label for="gitlab-group">GitLab Group（含子 Group）</label><select id="gitlab-group"></select></div></div>
 </div>
 <div class="notice dialog-status" id="gitlab-result" role="status" aria-live="polite" hidden></div>
-<div class="dialog-footer"><small>Workspace 建立成功后，可继续配置对应的日志数据源。</small><div class="toolbar"><button class="button primary" id="create-workspace" hidden>建立 Workspace</button><button class="button primary" id="continue-workspace" hidden>继续配置数据源 →</button></div></div>
-</dialog>
+<div class="dialog-footer"><small>仓库同步完成后，可继续配置日志数据源。</small><div class="toolbar"><button class="button primary" id="create-workspace" hidden>建立并继续</button></div></div></div>
+<div id="workspace-log-step" hidden><div id="wizard-source-slot"></div><div class="dialog-footer"><button class="button primary" id="finish-workspace">完成</button></div></div>
+</section>${designerMarkup}<section id="workspace-overview" role="tabpanel" aria-labelledby="workspace-tab-overview"><div class="grid stats"><div class="card"><div class="stat-label"><span class="stat-symbol">${workbenchIcon("projects")}</span>接入项目</div><div class="stat-value" id="stat-projects">—</div><div class="stat-note">当前 Workspace 中的仓库</div></div><div class="card"><div class="stat-label"><span class="stat-symbol">${workbenchIcon("sources")}</span>检测数据源</div><div class="stat-value" id="stat-sources">—</div><div class="stat-note">Aliyun SLS</div></div><div class="card"><div class="stat-label"><span class="stat-symbol">${workbenchIcon("approvals")}</span>待审批修复</div><div class="stat-value" id="stat-approvals">—</div><div class="stat-note">需要 Group Developer 审批</div></div><div class="card"><div class="stat-label"><span class="stat-symbol">${workbenchIcon("alert")}</span>最近 24h 错误</div><div class="stat-value" id="stat-errors">—</div><div class="stat-note">按日志发生时间统计</div></div></div>
+<div class="grid columns"><div class="card"><div class="section-title"><h3>项目状态</h3><span>实时同步</span></div><div class="table" id="project-table"></div></div><div class="card"><div class="section-title"><h3>最近活动</h3><span>UTC+8</span></div><div class="timeline" id="activity"></div></div></div></section>
+<section id="workspace-sources" hidden aria-label="Workspace 日志数据源"><div id="tab-source-slot">${sharedSourcesMarkup}<div class="monitor-bar card" id="source-telemetry"><div class="section-title"><h3>当前日志实时详情</h3><span id="live-updated" role="status">每 5 秒自动刷新</span></div><p class="muted" id="source-list-status" role="status"></p><div class="field source-monitor-select" id="monitor-source-picker" hidden><label for="monitor-source">共享日志源</label><select id="monitor-source" aria-label="切换日志数据源"><option value="">正在加载…</option></select></div><strong id="monitor-source-name" hidden></strong><div id="monitor-source-info" hidden><span class="muted" id="monitor-endpoint"></span><span class="status" id="monitor-source-status"></span><button class="button" id="enable-source" hidden>验证并启用</button><button class="button" id="edit-error-rules" aria-haspopup="dialog">错误筛选规则</button><button class="button ghost" id="delete-source" type="button" disabled>删除日志源</button></div><dialog class="workspace-dialog" id="error-rules-editor" aria-labelledby="error-rules-title">
+<form id="error-rules-form"><div class="section-title"><h3 id="error-rules-title">错误筛选规则</h3></div><p class="muted" id="error-rules-source"></p>
+<div class="form-grid"><div class="field"><label for="rule-level">最低日志级别</label><input id="rule-level" type="number" step="1" min="0" max="1000" placeholder="留空停用"></div>
+<div class="field"><label for="rule-status">最低状态码</label><input id="rule-status" type="number" step="1" min="100" max="599" placeholder="留空停用"></div></div>
+<div class="field"><label for="rule-keywords">错误关键词（每行一个）</label><textarea id="rule-keywords" rows="4"></textarea></div>
+<div class="field"><label for="rule-ignore">关键词匹配时忽略的短语（每行一个）</label><textarea id="rule-ignore" rows="2" placeholder="例如 failed=0"></textarea></div>
+<p class="muted">级别、状态码或关键词满足任一项即判为错误。忽略短语仅从关键词匹配文本中移除。</p>
+<p id="rules-error" role="alert"></p><div class="toolbar"><button class="button primary" type="submit" id="save-error-rules">保存规则</button><button class="button" type="button" id="cancel-error-rules">取消</button></div></form></dialog><div id="workspace-monitor" role="status" aria-live="polite">正在加载检测状态…</div><div class="toolbar" style="margin-top:16px"><button class="button ghost" id="view-sls-tasks">查看调查任务</button><button class="button ghost" id="show-history">补查历史日志</button></div><div class="repository-list"><h4 class="recent-log-title">最近一批日志</h4><p class="log-storage-note muted">原始日志保留在阿里云 SLS；错误日志与调查结果保存到系统数据库。此处展示最近一批最多 5 条日志预览，每 5 秒更新。</p><div id="recent-logs" class="recent-logs"></div></div><div id="history-panel" hidden><p class="muted">首次消费从启用时间开始。补查会为指定时间范围内的错误生成任务，并按日志位置去重；单次最多 24 小时。</p><div class="form-grid"><div class="field"><label for="history-from">开始时间（本地时间）</label><input id="history-from" type="datetime-local" /></div><div class="field"><label for="history-to">结束时间（本地时间）</label><input id="history-to" type="datetime-local" /></div></div><div class="toolbar" style="margin-top:16px"><button class="button" id="run-history">开始补查</button><span id="history-result" role="status" aria-live="polite"></span></div></div></div></div></section><div id="workspace-activity" hidden><div class="workspace-header"><div><h3>调查任务</h3><p id="task-count">正在加载任务…</p></div><div class="toolbar"><button class="button" id="filter-all" aria-pressed="true">全部</button>${Object.entries(taskFilters).map(([key, { label }]) => `<button class="button ghost" id="filter-${key}" aria-pressed="false">${label}</button>`).join("")}</div></div><div id="task-list" class="task-grid"></div><dialog class="workspace-dialog task-detail-dialog" id="task-detail" aria-labelledby="task-detail-title" aria-describedby="task-detail-id"><div class="section-title task-detail-header"><div><h3 id="task-detail-title">调查详情</h3><p id="task-detail-id" class="task-detail-id"></p></div><button class="button ghost" id="close-task-detail" aria-label="关闭调查详情">关闭</button></div><div class="task-detail-toolbar"><p id="task-detail-meta" class="muted"></p><button class="button" id="retry-investigation">重新调查</button></div><div class="task-detail-layout"><section class="task-detail-pane" aria-labelledby="task-logs-title"><h4 id="task-logs-title">错误日志</h4><div class="task-pane-content"><pre id="task-detail-logs"></pre><h5>同请求上下文与取证状态</h5><pre id="task-context-logs"></pre></div></section><section class="task-detail-pane" aria-labelledby="task-result-title"><h4 id="task-result-title">调查结论</h4><div class="task-pane-content task-conclusion">
+<div id="task-detail-content"></div>
+<details id="conclusion-code" hidden><summary id="conclusion-code-label">代码与日志依据</summary><ul id="conclusion-code-list"></ul></details>
+<details id="conclusion-versions" hidden><summary id="conclusion-version-label">仓库取证记录</summary><p id="conclusion-version-notice"></p><ul id="conclusion-version-list"></ul></details>
+</div></section></div></dialog></div></section>
+<section class="view" id="approvals"><div class="card"><div class="section-title"><h3>审批与修复</h3><span>单人审批 · Group Developer+</span></div><div class="notice">修复 Worker 只会在人工审批后运行。执行结果会回写任务卡片，并创建 GitLab Merge Request。</div><div id="approval-list" style="margin-top:16px"></div></div></section>
+</main></div>
+
 <div class="toast" id="toast" role="status"></div>
 <script>
 (function(){
-var currentState={};var activeWorkspaceId='';var selectedSourceId=null;var monitorSourceId='';var taskFilter='all';var sourceDirty=false;var refreshBusy=false;var historyBusy=false;
+var filterLabels=${JSON.stringify(Object.fromEntries(Object.entries(taskFilters).map(([key, { label }]) => [key, label])))};
+var taskFilterKeys=['all'].concat(Object.keys(filterLabels));
+var detailTask=null;var retryingTask=null;var automationBusy=false;var currentState={};var activeWorkspaceId='';var monitorSourceId='';var taskFilter='all';var refreshPromise=null;var refreshUrl='';var historyBusy=false;
 try{activeWorkspaceId=localStorage.getItem('qolmesgpt-workspace')||''}catch{}
-var titles={overview:'运行总览',projects:'Workspace 调查任务',sources:'数据源',tasks:'调查任务',approvals:'审批与修复'};var gitlabConnectionId='';var gitlabGroups=[];var groupWorkspaces=[];var dataSources=[];var slsBusy=false;var slsSaved=false;var slsFields=['sls-workspace-id','sls-project','sls-logstore','sls-endpoint','sls-access-key-id','sls-access-key-secret','sls-group'];
-var toastEl=document.getElementById('toast');
+var titles={overview:'运行总览',projects:'运行总览',designer:'仓库设计器',sources:'数据源',tasks:'调查任务',approvals:'审批与修复'};var gitlabConnectionId='';var gitlabGroups=[];var groupWorkspaces=[];var dataSources=[];var toastEl=document.getElementById('toast');
 function toast(message){toastEl.textContent=message;toastEl.classList.add('show');setTimeout(function(){toastEl.classList.remove('show')},2600)}
-function setView(name){if(name==='tasks')name='projects';document.querySelectorAll('.view').forEach(function(el){el.classList.toggle('active',el.id===name)});document.querySelectorAll('.nav button').forEach(function(el){el.classList.toggle('active',el.dataset.view===name)});document.getElementById('page-title').textContent=titles[name]||'运行总览';document.getElementById('new-workspace').hidden=name!=='projects';history.replaceState(null,'','#'+name)}
-document.querySelectorAll('.nav button').forEach(function(el){el.addEventListener('click',function(){setView(el.dataset.view)})});
+function markNavigation(route){
+  document.querySelectorAll('.nav button').forEach(function(el){
+    var active=el.dataset.view===route;el.classList.toggle('active',active);el.setAttribute('aria-current',active?'page':'false');
+  });
+}
+function updateGlobalTitle(route){
+  if(route!=='approvals')return;
+  var workspace=groupWorkspaces.find(function(item){return item.id===activeWorkspaceId});
+  document.getElementById('page-title').textContent=titles[route]+(workspace?' · '+workspaceLabel(workspace):'');
+}
+function setView(name){
+  var route=name==='overview'?'projects':name;
+  if(route!=='approvals'){
+    var tab=route==='projects'?'overview':route;
+    workspaceDesigner.showCreate(false);moveSourcePanel(false);workspaceDesigner.showTab(tab);name='projects';
+  }
+  if(typeof workspaceDesigner!=='undefined')workspaceDesigner.show(name);
+  document.querySelectorAll('.view').forEach(function(el){el.classList.toggle('active',el.id===name)});
+  markNavigation(route==='designer'||route==='tasks'?'projects':route);
+  updateGlobalTitle(route);
+  var createOpen=name==='projects'&&!document.getElementById('workspace-create-page').hidden;
+  document.getElementById('close-workspace-setup').hidden=!createOpen;history.replaceState(null,'','#'+route);
+}
+document.querySelectorAll('.nav button').forEach(function(el){el.addEventListener('click',function(){
+  setView(el.dataset.view)
+})});
 function esc(v){return String(v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]})}
-function setSlsSaved(saved){slsSaved=saved;var button=document.getElementById('save-sls');button.disabled=slsBusy||saved;button.textContent=slsBusy?'保存中…':saved?'已保存':'保存配置'}
-function updateSlsSummary(){document.getElementById('sls-source-summary').textContent=document.getElementById('sls-project').value+' / '+document.getElementById('sls-logstore').value}
-slsFields.filter(function(id){return id!=='sls-workspace-id'}).forEach(function(id){document.getElementById(id).addEventListener('input',function(){sourceDirty=true;setSlsSaved(false);updateSlsSummary();document.getElementById('source-status').textContent='待测试与保存';document.getElementById('source-status').className='status warn';document.getElementById('source-result').textContent='配置已修改，测试通过后将加密保存并启用。'})});
-function renderDetection(source){
-var detail=document.getElementById('detection-detail');if(!source){detail.textContent='尚未配置日志检测';return}
-var status=source.consumerStatus||'STOPPED';var heartbeat=Date.parse(source.lastHeartbeatAt||'');var fresh=Number.isFinite(heartbeat)&&Date.now()-heartbeat<45000;
-if(status==='RUNNING'&&fresh){detail.textContent='正在检测 · '+(source.lagging?'正在追赶日志进度':'已追平日志进度')+' · 最近心跳：'+source.lastHeartbeatAt+'。发现错误后将自动建立调查任务。';return}
-if(status==='RUNNING'){detail.textContent='检测心跳已过期，请检查后台 Worker 是否运行。';return}
-var labels={FAILED:'检测失败',DEGRADED:'检测异常，正在重试',STARTING:'检测启动中',STOPPED:'检测未启动'};detail.textContent=(labels[status]||status)+(source.consumerErrorCode?' · '+source.consumerErrorCode:'')+'。配置已保存不代表检测进程正在运行，请检查后台 Worker。';
+function moveSourcePanel(wizard){
+  var slot=document.getElementById(wizard?'wizard-source-slot':'tab-source-slot');
+  ['shared-sources-panel','source-telemetry'].forEach(function(id){var panel=document.getElementById(id);if(panel.parentElement!==slot)slot.appendChild(panel)});
 }
-document.getElementById('view-sls-tasks').addEventListener('click',function(){setView('projects')});
-function renderSource(workspaceId){sourceDirty=false;
-var source=dataSources.find(function(item){return item.workspaceId===workspaceId&&item.id===selectedSourceId});renderDetection(source);
-document.getElementById('sls-project').value=source?source.project:'pyxis-telemetry-log';document.getElementById('sls-logstore').value=source?source.logstore:'pyxis-trace-staging';document.getElementById('sls-endpoint').value=source?source.endpoint:'https://cn-shanghai.log.aliyuncs.com';document.getElementById('sls-group').value=source&&source.consumerGroup?source.consumerGroup:'qolmesgpt-staging';document.getElementById('source-status').textContent=source?(source.status==='ENABLED'?'已启用':source.status):'未连接';document.getElementById('source-status').className='status '+(source&&source.status==='ENABLED'?'ok':'warn');updateSlsSummary();setSlsSaved(Boolean(source&&source.status==='ENABLED'));document.getElementById('sls-access-key-id').value='';document.getElementById('sls-access-key-secret').value='';document.getElementById('source-result').textContent=slsSaved?'当前配置已加密保存并启用。':'请配置 SLS；连接与读取测试通过后将自动加密保存并启用。';
-}
-function configureWorkspace(workspaceId){
-var workspace=groupWorkspaces.find(function(item){return item.id===workspaceId});if(!workspace||workspace.status!=='READY')throw new Error(workspace&&workspace.errorMessage?workspace.errorMessage:'Workspace 仓库同步尚未完成，请检查仓库状态后重试');
-activeWorkspaceId=workspaceId;selectedSourceId=null;document.getElementById('active-workspace').value=workspaceId;document.getElementById('sls-workspace-id').value=workspaceId;renderSource(workspaceId);document.getElementById('source-result').textContent=workspace.group+' 的 '+workspace.repositories.length+' 个仓库已就绪。下一步：配置 SLS，并点击“测试连接与读取日志”。';setView('sources');document.getElementById('sls-project').focus();
-}
-document.getElementById('sls-workspace-id').addEventListener('change',function(){switchWorkspace(this.value)});
+document.getElementById('view-sls-tasks').addEventListener('click',function(){setView('tasks')});
 function render(state,selectedWorkspaceId){
 currentState=state;dataSources=state.sources||[];groupWorkspaces=state.workspaces||[];
-var ready=groupWorkspaces.filter(function(w){return w.status==='READY'});var previous=activeWorkspaceId;var chosen=selectedWorkspaceId||activeWorkspaceId;activeWorkspaceId=ready.some(function(w){return w.id===chosen})?chosen:(ready[0]?ready[0].id:'');
-var options=ready.map(function(w){return '<option value="'+esc(w.id)+'">'+esc(w.group)+'</option>'}).join('')||'<option value="">暂无已就绪的 Workspace</option>';
-['active-workspace','sls-workspace-id'].forEach(function(id){var select=document.getElementById(id);select.innerHTML=options;select.value=activeWorkspaceId});
-if(previous!==activeWorkspaceId)selectedSourceId=null;if(selectedSourceId===null){var firstSource=dataSources.find(function(source){return source.workspaceId===activeWorkspaceId});selectedSourceId=firstSource?firstSource.id:''}if((!sourceDirty&&!slsBusy)||previous!==activeWorkspaceId)renderSource(activeWorkspaceId);else renderDetection(dataSources.find(function(source){return source.workspaceId===activeWorkspaceId&&source.id===selectedSourceId}));
-var workspace=ready.find(function(w){return w.id===activeWorkspaceId});var projectIds=workspace?(workspace.repositories||[]).map(function(r){return r.id}):[];
-var projects=(state.projects||[]).filter(function(project){return projectIds.includes(project.id)});var sources=dataSources.filter(function(source){return source.workspaceId===activeWorkspaceId});var tasks=(state.tasks||[]).filter(function(task){return task.workspaceId===activeWorkspaceId});
-if(!sources.some(function(source){return source.id===monitorSourceId}))monitorSourceId=sources[0]?sources[0].id:'';var monitorSelect=document.getElementById('monitor-source');monitorSelect.innerHTML=sources.map(function(source){return '<option value="'+esc(source.id)+'">'+esc(source.project)+' / '+esc(source.logstore)+'</option>'}).join('')||'<option value="">暂无数据源</option>';monitorSelect.value=monitorSourceId;renderMonitor(sources.find(function(source){return source.id===monitorSourceId}));document.getElementById('source-list').innerHTML=sources.map(function(source){return '<div class="workspace"><div><div class="workspace-name">'+esc(source.project)+' / '+esc(source.logstore)+'</div><div class="workspace-meta">'+esc(source.endpoint)+' · '+esc(source.status)+'</div></div><button class="button" data-source="'+esc(source.id)+'">查看配置</button></div>'}).join('')||'<div class="empty">当前 Workspace 暂无数据源，请新建。</div>';document.querySelectorAll('[data-source]').forEach(function(button){button.addEventListener('click',function(){selectedSourceId=button.dataset.source;renderSource(activeWorkspaceId)})});
-document.getElementById('stat-projects').textContent=projects.length;document.getElementById('stat-sources').textContent=sources.length;document.getElementById('stat-approvals').textContent=tasks.filter(function(t){return t.status==='AWAITING_APPROVAL' && !t.approved}).length;document.getElementById('stat-errors').textContent=state.errorCount||0;
-document.getElementById('project-table').innerHTML='<div class="row head"><span>项目</span><span>Workspace</span><span>检测</span><span>状态</span></div>'+projects.map(function(p){return '<div class="row"><strong>'+esc(p.name)+'</strong><span class="muted">'+esc(p.workspace)+'</span><span>'+esc(p.detection)+'</span><span class="status '+(p.status==='healthy'?'ok':'warn')+'">'+(p.status==='healthy'?'正常':'关注')+'</span></div>'}).join('');
-var visibleTasks=tasks.filter(function(t){return taskFilter==='all'||!['VERIFIED','CLOSED','FAILED'].includes(t.status)});
+var ready=groupWorkspaces.filter(function(w){return w.status==='READY'});var chosen=selectedWorkspaceId||activeWorkspaceId;activeWorkspaceId=groupWorkspaces.some(function(w){return w.id===chosen})?chosen:(ready[0]?ready[0].id:'');
+if(inLogSetup()&&document.getElementById('workspace-log-step').dataset.workspaceId!==activeWorkspaceId){workspaceDesigner.showCreate(false);moveSourcePanel(false)}
+var options=ready.map(function(w){return '<option value="'+esc(w.id)+'">'+esc(workspaceLabel(w))+'</option>'}).join('')||'<option value="">暂无已就绪的 Workspace</option>';
+var select=document.getElementById('active-workspace');select.innerHTML=options;select.value=activeWorkspaceId;
+var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});var automationEnabled=Boolean(workspace&&workspace.automationEnabled!==false);var automationButton=document.getElementById('automation-toggle');automationButton.disabled=!workspace||automationBusy;automationButton.setAttribute('aria-checked',String(automationEnabled));document.getElementById('automation-label').textContent=automationBusy?'正在更新…':!workspace?'AI 自动读取日志：未配置':automationEnabled?'AI 自动读取日志：已开启':'AI 自动读取日志：已暂停';var projects=workspace?(workspace.repositories||[]):[];
+var sources=dataSources.filter(function(source){return source.workspaceId===activeWorkspaceId});var tasks=(state.tasks||[]).filter(function(task){return task.workspaceId===activeWorkspaceId});
+if(!sources.some(function(source){return source.id===monitorSourceId})){monitorSourceId=sources[0]?sources[0].id:'';document.getElementById('history-panel').hidden=true;document.getElementById('history-result').textContent='';}var monitorSelect=document.getElementById('monitor-source');monitorSelect.innerHTML=sources.map(function(source){return '<option value="'+esc(source.id)+'">'+esc(formatLogSourceName(source))+'</option>'}).join('')||'<option value="">暂无数据源</option>';monitorSelect.value=monitorSourceId;document.getElementById('monitor-source-picker').hidden=sources.length<2;monitorSelect.disabled=historyBusy||sources.length===0;renderMonitor(sources.find(function(source){return source.id===monitorSourceId}));sharedSources.setWorkspace(activeWorkspaceId,Boolean(workspace&&workspace.status==='READY'));
+document.getElementById('stat-projects').textContent=projects.length;document.getElementById('stat-sources').textContent=sources.length;var scopedSummary=workspace&&state.overview&&state.overview.workspaceId===activeWorkspaceId?state.overview:null;
+document.getElementById('stat-approvals').textContent=scopedSummary?scopedSummary.pendingApprovals:'—';
+document.getElementById('stat-errors').textContent=scopedSummary?scopedSummary.errorCount:'—';
+document.getElementById('activity').innerHTML=tasks.slice(0,5).map(function(task){return '<div class="timeline-item"><span class="timeline-dot" aria-hidden="true"></span><div><strong>'+esc(task.title)+'</strong><p>'+esc(task.statusLabel)+' · '+esc(formatTime(task.lastSeenAt))+'</p></div></div>'}).join('')||'<p class="muted">暂无调查活动</p>';
+var checkoutLabels={READY:'已检出',DIRTY:'有本地修改',FAILED:'检出失败',OCCUPIED:'使用中',INITIALIZING:'待检出'};
+document.getElementById('project-table').innerHTML='<div class="row head"><span>项目</span><span>所属 Workspace</span><span>代码状态</span></div>'+projects.map(function(p){return '<div class="row"><strong>'+esc(p.pathWithNamespace.split('/').pop())+'</strong><span class="muted" title="'+esc(p.checkoutPath||'')+'">'+esc(workspaceLabel(workspace))+'</span><span class="status '+(p.status==='READY'?'ok':'warn')+'">'+esc(checkoutLabels[p.status]||'待检出')+'</span></div>'}).join('');
+updateRetryControl();
+var filtered=state[taskFilter+'Tasks'];
+var visibleTasks=taskFilter==='all'?tasks:(filtered||[]).filter(function(t){return t.workspaceId===activeWorkspaceId});
+var emptyTasks='当前 Workspace 暂无错误任务。可查看检测状态，或补查启用前的历史日志。';
+if(taskFilter!=='all')emptyTasks=filtered?'当前没有'+filterLabels[taskFilter]+'的调查任务。':'正在读取'+filterLabels[taskFilter]+'的调查任务…';
 document.getElementById('task-count').textContent=visibleTasks.length+' 个任务 · 展示最近 100 条，按日志发生时间排列';
-document.getElementById('task-list').innerHTML=visibleTasks.map(function(t){var log=t.logEvidence||{};var content=log.content&&typeof log.content==='object'?log.content:{};return '<article class="task-card" data-task="'+esc(t.id)+'" role="button" tabindex="0" aria-label="查看调查详情：'+esc(t.title)+'"><div class="task-card-head"><span class="status">'+esc(t.statusLabel)+'</span><span class="muted">高优先级</span></div><h4>'+esc(t.title)+'</h4><div class="task-project">'+esc(log.service||content.service||t.project)+' · '+esc(log.component||content.component||'未定位组件')+'</div><div class="task-project">'+esc((log.level||content.level)?'日志等级 '+(log.level||content.level):'')+esc((log.status||content.status)?' · HTTP '+(log.status||content.status):'')+'</div><p class="log-preview">'+esc(log.msg||log.message||content.msg||content.message||t.title)+'</p><div class="task-meta"><span>错误日志 '+esc(t.occurrenceCount||1)+' 条 · 请求 '+esc(t.requestCount||1)+' 次</span><span>最近发生 '+esc(formatTime(t.lastSeenAt||t.detectedAt||t.updatedAt))+'</span><span>任务 '+esc(t.id.slice(0,8))+'</span></div><span class="button" aria-hidden="true">查看调查详情</span></article>'}).join('')||'<div class="empty">'+(!activeWorkspaceId?'请先新建并完成 Workspace。':taskFilter==='open'?'当前没有进行中的调查任务。':'当前 Workspace 暂无错误任务。可查看检测状态，或补查启用前的历史日志。')+'</div>';
+document.getElementById('task-list').innerHTML=visibleTasks.map(function(t){var log=t.logEvidence||{};var content=log.content&&typeof log.content==='object'?log.content:{};return '<article class="task-card" data-task="'+esc(t.id)+'" role="button" tabindex="0" aria-label="查看调查详情：'+esc(t.title)+'"><div class="task-card-head"><span class="status" data-state="'+esc(t.status)+'">'+esc(t.statusLabel)+'</span><span class="muted">高优先级</span></div><h4 title="'+esc(t.title)+'">'+esc(t.title)+'</h4><div class="task-project">'+esc(log.service||content.service||'未记录服务')+' · '+esc(log.component||content.component||'未定位组件')+'</div><div class="task-project">'+esc(taskOrigin(t))+'</div><div class="task-project">'+esc((log.level||content.level)?'日志等级 '+(log.level||content.level):'')+esc((log.status||content.status)?' · HTTP '+(log.status||content.status):'')+'</div><p class="log-preview">'+esc(log.msg||log.message||content.msg||content.message||t.title)+'</p><div class="task-meta"><span>错误日志 '+esc(t.occurrenceCount||1)+' 条 · 请求 '+esc(t.requestCount||1)+' 次</span><span>最近发生 '+esc(formatTime(t.lastSeenAt||t.detectedAt||t.updatedAt))+'</span><span>任务 '+esc(t.id.slice(0,8))+'</span></div><span class="button" aria-hidden="true">查看调查详情</span></article>'}).join('')||'<div class="empty">'+(!activeWorkspaceId?'请先新建并完成 Workspace。':emptyTasks)+'</div>';
 document.getElementById('approval-list').innerHTML=tasks.filter(function(t){return t.status==='AWAITING_APPROVAL' && !t.approved}).map(function(t){return '<div class="workspace"><div><div class="workspace-name">'+esc(t.id)+' · '+esc(t.title)+'</div><div class="workspace-meta">根因分析已完成，建议修改 '+esc(t.file)+'</div></div><button class="button primary" data-approve="'+esc(t.id)+'" '+(t.projectId && (t.repositories||[]).length?'':'disabled')+'>' + (t.projectId && (t.repositories||[]).length?'批准修复':'待逐仓修复支持') + '</button></div>'}).join('')||'<div class="empty">当前没有待审批修复</div>';
-document.querySelectorAll('#task-list [data-task]').forEach(function(b){function openTask(){var dialog=document.getElementById('task-detail');dialog.dataset.task=b.dataset.task;document.getElementById('task-detail-content').textContent='正在读取任务详情…';if(!dialog.open)dialog.showModal();fetch('/api/tasks/'+encodeURIComponent(b.dataset.task)).then(function(r){return r.json().then(function(data){if(!r.ok)throw new Error(data.message||'无法读取任务详情');return data})}).then(function(data){renderTaskDetail(data)}).catch(function(error){document.getElementById('task-detail-content').textContent=error.message})}b.addEventListener('click',openTask);b.addEventListener('keydown',function(event){if(event.key==='Enter'||event.key===' '){event.preventDefault();openTask()}})});document.querySelectorAll('[data-approve]').forEach(function(b){b.addEventListener('click',function(){approve(b.dataset.approve)})});
+if(nameEditor&&nameEditor.id!==activeWorkspaceId)closeNameEditor();
+showNameEditor();
+if(typeof workspaceDesigner!=='undefined')workspaceDesigner.render(state,activeWorkspaceId);
+updateGlobalTitle(location.hash.slice(1));
+document.querySelectorAll('#task-list [data-task]').forEach(function(b){function openTask(){var dialog=document.getElementById('task-detail');dialog.dataset.task=b.dataset.task;detailTask=null;
+['conclusion-code','conclusion-versions'].forEach(function(id){var details=document.getElementById(id);details.open=false;details.hidden=true});
+updateRetryControl();document.getElementById('task-detail-id').textContent='任务 ID：'+b.dataset.task;document.getElementById('task-detail-meta').textContent='正在读取任务详情…';document.getElementById('task-detail-logs').textContent='正在读取错误日志…';document.getElementById('task-context-logs').textContent='';document.getElementById('task-detail-content').textContent='正在读取调查结论…';if(!dialog.open)dialog.showModal();fetch('/api/tasks/'+encodeURIComponent(b.dataset.task)).then(function(r){return r.json().then(function(data){if(!r.ok)throw new Error(data.message||'无法读取任务详情');return data})}).then(function(data){if(dialog.open&&dialog.dataset.task===data.id)renderTaskDetail(data)}).catch(function(error){if(dialog.open&&dialog.dataset.task===b.dataset.task)document.getElementById('task-detail-content').textContent=error.message})}b.addEventListener('click',openTask);b.addEventListener('keydown',function(event){if(event.key==='Enter'||event.key===' '){event.preventDefault();openTask()}})});document.querySelectorAll('[data-approve]').forEach(function(b){b.addEventListener('click',function(){approve(b.dataset.approve)})});
 }
-function renderTaskDetail(data){document.getElementById('retry-investigation').disabled=!['FAILED','INVESTIGATION_PENDING','AWAITING_APPROVAL'].includes(data.status)||(data.approvals||[]).length>0;var result=data.investigation||{};var lines=['状态：'+data.status,'错误日志 '+data.occurrenceCount+' 条 · 请求 '+data.requestCount+' 次','首次：'+formatTime(data.firstSeenAt)+' · 最近：'+formatTime(data.lastSeenAt),''];if(result.summary)lines.push('调查结论',result.summary,'','根因',result.rootCause,'','修复建议',result.proposedFix,'','置信度：'+result.confidence,'代码与日志依据',...(result.codeContext||[]),'');else lines.push(result.errorCode?'调查失败：'+result.errorCode:'正在等待或执行 HolmesGPT 调查…','');if(result.evidence)lines.push('同请求上下文与取证状态',JSON.stringify(result.evidence.relatedLogs||[],null,2),'');lines.push('聚合日志（最多展示 100 条）',JSON.stringify(data.groupedLogs||[],null,2));document.getElementById('task-detail-content').textContent=lines.join('\n')}
-function approve(id){fetch('/api/tasks/'+encodeURIComponent(id)+'/approve',{method:'POST'}).then(function(r){return r.json()}).then(function(data){toast(data.message||'审批已提交');return fetch('/api/state')}).then(function(r){return r.json()}).then(render).catch(function(){toast('审批请求失败，请检查服务端')})}
+function taskOrigin(task,includeId){
+  var stream=task.triggerSourceName||task.triggerSourceId||'未记录';
+  if(includeId&&task.triggerSourceName&&task.triggerSourceId)stream+=' ('+task.triggerSourceId+')';
+  return '触发日志源：'+stream+' · 报错仓库：'+(task.reportingRepository?.pathWithNamespace||'待识别');
+}
+function updateRetryControl(){
+  var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});
+  var canRetry=detailTask&&['PENDING_IDENTIFICATION','FAILED','INVESTIGATION_PENDING','AWAITING_APPROVAL'].includes(detailTask.status)&&!detailTask.mergedIntoTaskId&&!(detailTask.approvals||[]).length;
+  document.getElementById('retry-investigation').disabled=!workspace||workspace.automationEnabled===false||!canRetry||retryingTask!==null;
+}
+function renderTaskDetail(data){
+detailTask=data;updateRetryControl();
+document.getElementById('task-detail-id').textContent='任务 ID：'+data.id;
+var labels={PENDING_IDENTIFICATION:'待识别',INVESTIGATION_PENDING:'待调查',INVESTIGATING:'调查中',AWAITING_APPROVAL:'待审批',REPAIRING:'修复中',VERIFIED:'已验证',FAILED:'失败',CLOSED:'已关闭'};
+document.getElementById('task-detail-meta').textContent='状态：'+(labels[data.status]||data.status)+' · 错误日志 '+data.occurrenceCount+' 条 · 请求 '+data.requestCount+' 次\n首次：'+formatTime(data.firstSeenAt)+' · 最近：'+formatTime(data.lastSeenAt)+(data.mergedIntoTaskId?'\n已归并至任务：'+data.mergedIntoTaskId:'');
+document.getElementById('task-detail-meta').textContent+='\n'+taskOrigin(data,true);
+var result=data.investigation||{};var logs=data.groupedLogs||[];
+document.getElementById('task-detail-logs').textContent=logs.length?'聚合日志（最多展示 100 条）\n\n'+JSON.stringify(logs,null,2):data.logEvidence?JSON.stringify(data.logEvidence,null,2):'尚无错误日志证据。';
+document.getElementById('task-context-logs').textContent=result.evidence?JSON.stringify({taskSummary:result.evidence.summary||'旧调查未记录全任务统计',selection:result.evidence.selection||'旧调查未记录取证覆盖率',relatedLogs:result.evidence.relatedLogs||[]},null,2):'尚未取得同请求上下文。';
+renderConclusionEvidence(result);
+var panel=document.getElementById('task-detail-content');
+var merged=data.mergedIntoTaskId?'本任务已归并，请查看主任务的最新调查结论。':'';
+if(result.summary){
+  var versions=result.evidence?.repositoryVersions||[];
+  var cause=result.rootRepository;
+  var source=cause&&versions.find(function(v){return v.projectId===cause.projectId});
+  var confidence=({low:'低',medium:'中',high:'高'})[result.confidence];
+  var badges=(result.evidence?.codeEvidenceIncomplete?'<span class="evidence-warning">证据不完整</span>':'')+(confidence?'<span>置信度 · '+confidence+'</span>':'');
+  var root=source?[source.projectPath,cause.location,cause.evidenceId&&'日志 '+cause.evidenceId].filter(Boolean).join(' · '):'证据不足，尚未确定';
+  panel.innerHTML=(merged?'<p>'+merged+'</p>':'')+'<section class="conclusion-summary"><header><h5>摘要</h5>'+badges+'</header><p>'+esc(result.summary)+'</p></section>'+
+    '<section><h5>根因</h5><p>'+esc(result.rootCause||'尚未确定')+'</p><dl><dt>根因仓库</dt><dd>'+esc(root)+'</dd><dt>受影响仓库</dt><dd>'+esc((data.repositories||[]).join('、')||'尚未确定')+'</dd></dl></section>'+
+    (result.proposedFix?'<section><h5>修复建议</h5><p>'+esc(result.proposedFix)+'</p></section>':'')+
+    (versions.length?'':'<p class="muted">此次调查未记录实际读取的 commit SHA。</p>');
+  return;
+}
+var lines=[];if(data.status==='PENDING_IDENTIFICATION')lines.push('报错仓库待识别',data.identificationReason||'尚无足够证据确认报错仓库。');else if(data.status==='INVESTIGATION_PENDING'){
+  var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});
+  lines.push(workspace&&workspace.automationEnabled===false?'自动调查已暂停，恢复后继续排队。':'已排队，等待调查进程领取。');
+  if(result.errorCode)lines.push('上次调查错误：'+result.errorCode);
+}else if(data.status==='INVESTIGATING')lines.push('调查进程已领取任务，正在调查。');
+else lines.push(result.errorCode?'调查失败：'+result.errorCode:'尚无调查结论。');
+if(merged)lines.unshift(merged,'');
+panel.textContent=lines.join('\n');
+}
+function renderConclusionEvidence(result){
+  var evidence=result.evidence||{};
+  var versions=evidence.repositoryVersions||[];
+  var context=result.codeContext||[];
+  document.getElementById('conclusion-code').hidden=!context.length;
+  document.getElementById('conclusion-code-label').textContent='代码与日志依据（'+context.length+' 条）';
+  document.getElementById('conclusion-code-list').innerHTML=context.map(function(item){return '<li>'+esc(item)+'</li>'}).join('');
+  document.getElementById('conclusion-versions').hidden=!versions.length;
+  document.getElementById('conclusion-version-label').textContent='仓库取证记录（'+versions.length+' 个仓库）';
+  document.getElementById('conclusion-version-notice').textContent=evidence.versionNotice||'当前按所选分支分析。';
+  document.getElementById('conclusion-version-list').innerHTML=versions.map(function(v){
+    return '<li><strong>'+esc(v.projectPath)+'</strong><p>'+esc(v.branch)+' · '+esc(formatTime(v.readAt))+'</p>'+
+      (v.commitSha?'<code>'+esc(v.commitSha)+'</code>':'')+
+      (v.errorCode||!v.commitSha?'<p class="read-error">'+(v.commitSha?'取证不完整':'读取失败')+'：'+esc(v.errorCode||'未取得代码')+'</p>':'')+
+      (v.reason?'<p>调查依据：'+esc(v.reason)+'</p>':'')+'</li>';
+  }).join('');
+}
+function approve(id){fetch('/api/tasks/'+encodeURIComponent(id)+'/approve',{method:'POST'}).then(function(r){return r.json()}).then(function(data){toast(data.message||'审批已提交');return refreshState()}).catch(function(){toast('审批请求失败，请检查服务端')})}
 function formatTime(value){if(value===null||value===undefined||value==='')return '暂无';var date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('zh-CN',{hour12:false}):'暂无'}
-function switchWorkspace(id){if(historyBusy||slsBusy)return;activeWorkspaceId=id;selectedSourceId=null;monitorSourceId='';sourceDirty=false;try{localStorage.setItem('qolmesgpt-workspace',id)}catch{}if(document.getElementById('task-detail').open)document.getElementById('task-detail').close();document.getElementById('history-panel').hidden=true;render(currentState,id);refreshState()}
+var nameForm=document.getElementById('workspace-name-form'),nameInput=document.getElementById('workspace-name-input'),nameEdit=document.getElementById('edit-workspace-name'),nameError=document.getElementById('workspace-name-error');
+var nameEditor=null;
+function showNameEditor(){
+  nameForm.hidden=!nameEditor;
+  nameEdit.hidden=Boolean(nameEditor)||!activeWorkspaceId;
+  document.getElementById('workspace-detail-name').hidden=Boolean(nameEditor);
+  var saving=Boolean(nameEditor&&nameEditor.saving);
+  nameInput.disabled=saving;
+  document.getElementById('save-workspace-name').disabled=saving;
+  document.getElementById('cancel-workspace-name').disabled=saving;
+}
+function closeNameEditor(){
+  nameEditor=null;
+  nameError.textContent='';
+  showNameEditor();
+}
+nameEdit.addEventListener('click',function(){
+  var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});
+  if(!workspace)return;
+  nameEditor={id:workspace.id,saving:false};
+  nameInput.value=workspaceLabel(workspace);
+  showNameEditor();
+  nameInput.focus();
+});
+function cancelRename(){if(nameEditor&&!nameEditor.saving){closeNameEditor();nameEdit.focus()}}
+document.getElementById('cancel-workspace-name').addEventListener('click',cancelRename);
+nameInput.addEventListener('keydown',function(event){if(event.key==='Escape'){event.preventDefault();cancelRename()}});
+nameForm.addEventListener('submit',async function(event){
+  event.preventDefault();
+  var editor=nameEditor;
+  if(!editor||editor.saving)return;
+  var value=nameInput.value.trim();
+  if(!value){nameError.textContent='请输入 Workspace 名称。';nameInput.focus();return}
+  editor.saving=true;
+  nameError.textContent='';
+  showNameEditor();
+  try{
+    var response=await fetch('/api/workspaces/'+encodeURIComponent(editor.id)+'/name',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({displayName:value})});
+    var result=await response.json();
+    if(!response.ok)throw new Error(result.message||'保存名称失败');
+    var workspace=groupWorkspaces.find(function(w){return w.id===editor.id});
+    if(workspace)workspace.displayName=result.displayName;
+    if(editor===nameEditor){closeNameEditor();nameEdit.focus();document.getElementById('workspace-opened-feedback').hidden=true}
+    refreshPromise=null;
+    render(currentState);
+    refreshState();
+  }catch(error){if(editor===nameEditor){editor.saving=false;showNameEditor();nameError.textContent=error.message;nameInput.focus()}}
+});
+function switchWorkspace(id){if(historyBusy)return;moveSourcePanel(false);activeWorkspaceId=id;monitorSourceId='';try{localStorage.setItem('qolmesgpt-workspace',id)}catch{}if(document.getElementById('task-detail').open)document.getElementById('task-detail').close();document.getElementById('history-panel').hidden=true;if(location.hash==='#approvals')setView('projects');workspaceDesigner.showCreate(false);render(currentState,id);var selected=groupWorkspaces.find(function(item){return item.id===id});if(selected){var feedback=document.getElementById('workspace-opened-feedback');feedback.textContent='已打开 Workspace 详情：'+workspaceLabel(selected);feedback.hidden=false}refreshState()}
 document.getElementById('active-workspace').addEventListener('change',function(){switchWorkspace(this.value)});
-document.getElementById('configure-current').addEventListener('click',function(){if(activeWorkspaceId)configureWorkspace(activeWorkspaceId)});
-document.getElementById('monitor-source').addEventListener('change',function(){monitorSourceId=this.value;renderMonitor(dataSources.find(function(source){return source.id===monitorSourceId}))});
-document.getElementById('add-source').addEventListener('click',function(){selectedSourceId='';renderSource(activeWorkspaceId);document.getElementById('sls-project').focus()});
+document.getElementById('automation-toggle').addEventListener('click',async function(){
+if(automationBusy||!activeWorkspaceId)return;var workspace=groupWorkspaces.find(function(item){return item.id===activeWorkspaceId});if(!workspace)return;var workspaceId=workspace.id;automationBusy=true;render(currentState);
+try{var response=await fetch('/api/workspaces/'+encodeURIComponent(workspaceId)+'/automation',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({enabled:workspace.automationEnabled===false})});var data=await response.json();if(!response.ok)throw new Error(data.message||'开关更新失败');workspace.automationEnabled=data.automationEnabled;toast(data.message);await refreshState()}catch(error){toast(error.message)}finally{automationBusy=false;render(currentState)}
+});
+
+function showMonitor(id){
+  if(historyBusy)return;
+  monitorSourceId=id;
+  document.getElementById('monitor-source').value=id;
+  document.getElementById('history-panel').hidden=true;
+  renderMonitor(dataSources.find(function(source){return source.workspaceId===activeWorkspaceId&&source.id===id}));
+}
+document.getElementById('monitor-source').addEventListener('change',function(){showMonitor(this.value)});
+var rulesDialog=document.getElementById('error-rules-editor');
+var rulesTarget=null;
+document.getElementById('edit-error-rules').addEventListener('click',function(){
+  var source=dataSources.find(function(s){return s.workspaceId===activeWorkspaceId&&s.id===monitorSourceId});
+  if(!source||!source.errorRules)return;
+  rulesTarget={workspace:activeWorkspaceId,id:source.id};
+  var rules=source.errorRules;
+  document.getElementById('error-rules-source').textContent=formatLogSourceName(source);
+  document.getElementById('rule-level').value=rules.minLevel==null?'':rules.minLevel;
+  document.getElementById('rule-status').value=rules.minStatus==null?'':rules.minStatus;
+  document.getElementById('rule-keywords').value=rules.keywords.join('\n');
+  document.getElementById('rule-ignore').value=rules.ignorePhrases.join('\n');
+  document.getElementById('rules-error').textContent='';
+  document.getElementById('save-error-rules').disabled=false;
+  rulesDialog.showModal();
+});
+document.getElementById('cancel-error-rules').addEventListener('click',function(){rulesDialog.close()});
+rulesDialog.addEventListener('close',function(){rulesTarget=null});
+document.getElementById('error-rules-form').addEventListener('submit',async function(event){
+  event.preventDefault();
+  var target=rulesTarget,save=document.getElementById('save-error-rules');
+  if(!target||save.disabled)return;
+  function threshold(id){var value=document.getElementById(id).value;return value===''?null:Number(value)}
+  function phrases(id){return document.getElementById(id).value.split(/\r?\n/).map(function(s){return s.trim()}).filter(Boolean)}
+  var rules={minLevel:threshold('rule-level'),minStatus:threshold('rule-status'),keywords:phrases('rule-keywords'),ignorePhrases:phrases('rule-ignore')};
+  save.disabled=true;
+  try{
+    var response=await fetch('/api/workspaces/'+encodeURIComponent(target.workspace)+'/log-sources/'+encodeURIComponent(target.id)+'/error-rules',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(rules)});
+    var data=await response.json();
+    if(!response.ok)throw new Error(data.message||'规则保存失败');
+    if(target===rulesTarget){rulesDialog.close();toast('已保存错误筛选规则')}
+    if(refreshPromise)await refreshPromise;
+    await refreshState();
+  }catch(error){if(target===rulesTarget)document.getElementById('rules-error').textContent=error.message}
+  finally{if(target===rulesTarget)save.disabled=false}
+});
 function renderMonitor(source){
-var result=document.getElementById('workspace-monitor');var ready=source&&source.consumerStatus==='RUNNING'&&Date.now()-Date.parse(source.lastHeartbeatAt||'')<45000;
+if(rulesTarget&&(!source||rulesTarget.id!==source.id||rulesTarget.workspace!==activeWorkspaceId))rulesDialog.close();
+var result=document.getElementById('workspace-monitor');var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});var paused=workspace&&workspace.automationEnabled===false;
+var ready=!paused&&source&&source.consumerStatus==='RUNNING'&&Date.now()-Date.parse(source.lastHeartbeatAt||'')<45000;
 var labels={FAILED:'检测失败',DEGRADED:'检测异常，正在重试',STARTING:'检测启动中',STOPPED:'检测未启动'};
-result.innerHTML=!source?'尚未配置日志数据源。':('<strong>'+esc(ready?'正在检测 · '+(source.lagging?'正在追赶日志':'已追平日志'):labels[source.consumerStatus]||'检测心跳已过期')+'</strong><div class="monitor-facts"><span>'+esc(source.project)+' / '+esc(source.logstore)+'</span><span>最近心跳 '+esc(formatTime(source.lastHeartbeatAt))+'</span><span>最近日志 '+esc(formatTime(source.lastLogAt))+'</span><span>已读取 '+esc(source.logsConsumed||0)+' 条</span></div><small>启用时间 '+esc(formatTime(source.enabledAt))+'；启用前的日志需要历史补查。'+esc(source.consumerErrorCode||'')+'</small>');
-document.getElementById('configure-current').disabled=!activeWorkspaceId;document.getElementById('show-history').disabled=!source||source.status!=='ENABLED'||historyBusy;
+var sourceStatus={PAUSED:'日志源已暂停',FAILED:'日志源验证失败',CONFIGURED:'已配置，尚未启用',VERIFIED:'已验证，尚未启用'};
+var sourceName=document.getElementById('monitor-source-name');
+sourceName.hidden=!source||!document.getElementById('monitor-source-picker').hidden;
+sourceName.textContent=source?formatLogSourceName(source):'';
+document.getElementById('monitor-source-info').hidden=!source;
+document.getElementById('monitor-endpoint').textContent=source?source.endpoint||'':'';
+var configLabels={PAUSED:'已暂停',FAILED:'验证失败',CONFIGURED:'已配置',VERIFIED:'已验证',ENABLED:'已启用'};
+document.getElementById('monitor-source-status').textContent=source?(configLabels[source.status]||source.status):'';
+document.getElementById('enable-source').hidden=!source||source.status==='ENABLED';
+var headline='';
+if(source){
+  if(paused)headline='AI 自动读取日志与调查已暂停';
+  else if(sourceStatus[source.status])headline=sourceStatus[source.status];
+  else if(ready)headline='正在检测 · '+(source.lagging?'正在追赶日志':'已追平日志');
+  else headline=labels[source.consumerStatus]||'检测心跳已过期';
+}
+result.innerHTML=!source?'当前 Workspace 尚未配置共享日志源。':('<strong>'+esc(headline)+'</strong><div class="monitor-facts"><span>最近心跳 '+esc(formatTime(source.lastHeartbeatAt))+'</span><span>最近日志 '+esc(formatTime(source.lastLogAt))+'</span><span>已读取 '+esc(source.logsConsumed||0)+' 条</span></div><small>启用时间 '+esc(formatTime(source.enabledAt))+'；启用前的日志需要历史补查。'+esc(source.consumerErrorCode||'')+'</small>');
+document.getElementById('show-history').disabled=!source||source.status!=='ENABLED'||historyBusy;
 document.getElementById('recent-logs').innerHTML=source&&(source.recentLogs||[]).length?source.recentLogs.slice().reverse().map(function(log){var content=log.content&&typeof log.content==='object'?log.content:{};return '<div class="log-line"><time>'+esc(formatTime(Number(log.__time__)*1000))+'</time><span>'+esc(log.level||content.level||'—')+'</span><span>'+esc(String(log.msg||log.message||content.msg||content.message||log.content||'日志已读取').slice(0,400))+'</span></div>'}).join(''):'<p class="muted">尚无最近读取日志；等待消费者读取新日志后自动更新。</p>';
 }
-function refreshState(){if(refreshBusy)return Promise.resolve();refreshBusy=true;return fetch('/api/state'+(activeWorkspaceId?'?workspaceId='+encodeURIComponent(activeWorkspaceId):'')).then(function(r){if(!r.ok)throw new Error('状态读取失败');return r.json()}).then(function(state){render(state);document.getElementById('live-updated').textContent='每 5 秒刷新 · '+formatTime(new Date())}).catch(function(){document.getElementById('live-updated').textContent='刷新失败，正在重试';}).finally(function(){refreshBusy=false})}
+function refreshState(){
+var requestedWorkspace=activeWorkspaceId;
+var url='/api/state'+(requestedWorkspace?'?workspaceId='+encodeURIComponent(requestedWorkspace)+(taskFilter==='all'?'':'&taskFilter='+taskFilter):'');
+if(refreshPromise&&refreshUrl===url)return refreshPromise;
+refreshUrl=url;
+var request=fetch(url).then(function(r){
+  var preview=document.getElementById('preview-version');
+  var version=preview&&r.headers.get('X-Preview-Version');
+  if(version&&version!==preview.content){location.reload();return null}
+  if(!r.ok)throw new Error('状态读取失败');
+  return r.json();
+}).then(function(state){if(!state||refreshPromise!==request||requestedWorkspace!==activeWorkspaceId)return;render(state);if(!requestedWorkspace&&activeWorkspaceId)refreshState();document.getElementById('live-updated').textContent='每 5 秒刷新 · '+formatTime(new Date())}).catch(function(){if(refreshPromise===request){document.getElementById('live-updated').textContent='刷新失败，正在重试';if(taskFilter!=='all'&&!currentState[taskFilter+'Tasks'])document.getElementById('task-list').textContent='读取'+filterLabels[taskFilter]+'任务失败，正在重试。'}}).finally(function(){if(refreshPromise===request)refreshPromise=null});refreshPromise=request;return request}
 refreshState();setInterval(function(){if(!document.hidden){refreshState();var d=document.getElementById('task-detail');if(d.open&&d.dataset.task)fetch('/api/tasks/'+encodeURIComponent(d.dataset.task)).then(function(r){if(!r.ok)throw new Error('读取失败');return r.json()}).then(function(data){if(d.open&&d.dataset.task===data.id)renderTaskDetail(data)}).catch(function(){})}},5000);
-document.getElementById('refresh').addEventListener('click',function(){refreshState()});
-['all','open'].forEach(function(filter){document.getElementById('filter-'+filter).addEventListener('click',function(){taskFilter=filter;['all','open'].forEach(function(value){document.getElementById('filter-'+value).setAttribute('aria-pressed',String(value===filter))});render(currentState)})});
+document.getElementById('refresh').addEventListener('click',function(){refreshState();sharedSources.reload()});
+taskFilterKeys.forEach(function(filter){document.getElementById('filter-'+filter).addEventListener('click',function(){taskFilter=filter;taskFilterKeys.forEach(function(value){document.getElementById('filter-'+value).setAttribute('aria-pressed',String(value===filter))});render(currentState);refreshState()})});
 function localInput(date){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16)}
 document.getElementById('show-history').addEventListener('click',function(){var panel=document.getElementById('history-panel');panel.hidden=!panel.hidden;if(!panel.hidden){var now=new Date();var start=new Date(now);start.setHours(0,0,0,0);document.getElementById('history-from').value=localInput(start);document.getElementById('history-to').value=localInput(now);document.getElementById('history-result').textContent=''}});
 document.getElementById('run-history').addEventListener('click',async function(){
-if(historyBusy)return;var source=dataSources.find(function(item){return item.workspaceId===activeWorkspaceId&&item.id===monitorSourceId});if(!source)return;var from=new Date(document.getElementById('history-from').value);var to=new Date(document.getElementById('history-to').value);var result=document.getElementById('history-result');if(!Number.isFinite(from.getTime())||!Number.isFinite(to.getTime())||to<=from||to-from>86400000||to>Date.now()){result.textContent='请选择截至当前的有效时间范围，最多 24 小时。';return}
-historyBusy=true;this.disabled=true;document.getElementById('active-workspace').disabled=true;document.getElementById('sls-workspace-id').disabled=true;var cursors;var scanned=0;var created=0;
-try{do{result.textContent='正在补查，已扫描 '+scanned+' 条，新建 '+created+' 个任务…';var response=await fetch('/api/sls/backfill',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sourceId:source.id,from:from.toISOString(),to:to.toISOString(),cursors:cursors})});var data=await response.json();if(!response.ok||!data.ok)throw new Error(data.message||'历史补查失败');scanned+=data.scanned;created+=data.created;cursors=data.complete?null:data.cursors;await refreshState()}while(cursors);result.textContent='补查完成：扫描 '+scanned+' 条日志，新建 '+created+' 个错误任务（已去重）。'}catch(error){result.textContent=error.message}finally{historyBusy=false;this.disabled=false;document.getElementById('active-workspace').disabled=false;document.getElementById('sls-workspace-id').disabled=false;refreshState()}
+if(historyBusy)return;var source=dataSources.find(function(item){return item.workspaceId===activeWorkspaceId&&item.id===monitorSourceId});if(!source||source.status!=='ENABLED')return;
+var from=new Date(document.getElementById('history-from').value);var to=new Date(document.getElementById('history-to').value);var result=document.getElementById('history-result');if(!Number.isFinite(from.getTime())||!Number.isFinite(to.getTime())||to<=from||to-from>86400000||to>Date.now()){result.textContent='请选择截至当前的有效时间范围，最多 24 小时。';return}
+historyBusy=true;this.disabled=true;document.getElementById('active-workspace').disabled=true;document.getElementById('monitor-source').disabled=true;var cursors;var scanned=0;var created=0;
+try{do{result.textContent='正在补查，已扫描 '+scanned+' 条，新建 '+created+' 个任务…';var response=await fetch('/api/sls/backfill',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sourceId:source.id,from:from.toISOString(),to:to.toISOString(),cursors:cursors})});var data=await response.json();if(!response.ok||!data.ok)throw new Error(data.message||'历史补查失败');scanned+=data.scanned;created+=data.created;cursors=data.complete?null:data.cursors;await refreshState()}while(cursors);result.textContent='补查完成：扫描 '+scanned+' 条日志，新建 '+created+' 个错误任务（已去重）。'}catch(error){result.textContent=error.message}finally{historyBusy=false;this.disabled=false;document.getElementById('active-workspace').disabled=false;document.getElementById('monitor-source').disabled=false;refreshState()}
 });
-function verifyAndSaveSls(){
-if(slsBusy)return;slsBusy=true;setSlsSaved(false);var verify=document.getElementById('verify-sls');verify.disabled=true;verify.textContent='测试中…';slsFields.forEach(function(id){document.getElementById(id).disabled=true});document.getElementById('source-result').textContent='正在验证连接与日志读取，通过后会加密保存配置…';
-fetch('/api/sls/verify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sourceId:selectedSourceId||undefined,workspaceId:document.getElementById('sls-workspace-id').value,project:document.getElementById('sls-project').value,logstore:document.getElementById('sls-logstore').value,endpoint:document.getElementById('sls-endpoint').value,accessKeyId:document.getElementById('sls-access-key-id').value,accessKeySecret:document.getElementById('sls-access-key-secret').value,consumerGroup:document.getElementById('sls-group').value})}).then(function(r){return r.json().then(function(data){if(!r.ok||!data.ok)throw new Error(data.message||'SLS 测试或保存失败');return data})}).then(function(data){selectedSourceId=data.connection.id;sourceDirty=false;setSlsSaved(true);document.getElementById('sls-access-key-id').value='';document.getElementById('sls-access-key-secret').value='';document.getElementById('source-result').textContent=data.message;document.getElementById('source-status').textContent='已启用';document.getElementById('source-status').className='status ok';toast('SLS 测试通过，配置已加密保存');return fetch('/api/state').then(function(r){if(!r.ok)throw new Error('状态刷新失败');return r.json()}).then(render).catch(function(){toast('配置已保存，状态刷新失败，请刷新页面')})}).catch(function(error){setSlsSaved(false);document.getElementById('source-result').textContent=error.message;document.getElementById('source-status').textContent='测试失败';document.getElementById('source-status').className='status bad';toast('SLS 测试或保存失败')}).finally(function(){slsBusy=false;verify.disabled=false;verify.textContent='测试连接与读取日志';slsFields.forEach(function(id){document.getElementById(id).disabled=false});setSlsSaved(slsSaved)});
-}
-document.getElementById('verify-sls').addEventListener('click',verifyAndSaveSls);
-document.getElementById('save-sls').addEventListener('click',verifyAndSaveSls);
-var workspaceDialog=document.getElementById('workspace-dialog');var workspaceBusy=false;var completedWorkspaceId='';var connectionBusy=false;
+var workspaceBusy=false;var connectionBusy=false;
 function workspaceMessage(message,state){var result=document.getElementById('gitlab-result');result.hidden=!message;result.textContent=message;result.dataset.state=state||'info'}
-function workspaceControls(){document.getElementById('create-workspace').disabled=workspaceBusy||connectionBusy;document.getElementById('connect-gitlab').disabled=workspaceBusy||connectionBusy;document.getElementById('close-workspace-dialog').disabled=workspaceBusy;['gitlab-instance','gitlab-auth-method','gitlab-pat','gitlab-group'].forEach(function(id){document.getElementById(id).disabled=workspaceBusy||connectionBusy})}
-function showWorkspaceDialog(){completedWorkspaceId='';document.getElementById('workspace-setup').hidden=false;document.getElementById('continue-workspace').hidden=true;document.getElementById('create-workspace').hidden=!gitlabConnectionId||!gitlabGroups.length;workspaceMessage(gitlabConnectionId&&gitlabGroups.length?'GitLab 已连接，请选择 Group 并建立 Workspace。':'');if(!workspaceDialog.open)workspaceDialog.showModal();document.getElementById(gitlabConnectionId&&gitlabGroups.length?'gitlab-group':'gitlab-instance').focus()}
-function closeWorkspaceDialog(){if(workspaceBusy)return;workspaceDialog.close()}
-document.getElementById('new-workspace').addEventListener('click',showWorkspaceDialog);
-document.getElementById('close-workspace-dialog').addEventListener('click',closeWorkspaceDialog);
-workspaceDialog.addEventListener('cancel',function(event){if(workspaceBusy)event.preventDefault()});
-workspaceDialog.addEventListener('close',function(){document.getElementById('gitlab-pat').value='';document.getElementById('new-workspace').focus()});
+function workspaceControls(){document.getElementById('create-workspace').disabled=workspaceBusy||connectionBusy;document.getElementById('connect-gitlab').disabled=workspaceBusy||connectionBusy;document.getElementById('close-workspace-setup').disabled=workspaceBusy;['gitlab-instance','gitlab-auth-method','gitlab-pat','gitlab-group'].forEach(function(id){document.getElementById(id).disabled=workspaceBusy||connectionBusy})}
+function showCreationStep(workspace){
+  document.getElementById('workspace-gitlab-step').hidden=Boolean(workspace);
+  var logStep=document.getElementById('workspace-log-step');
+  logStep.hidden=!workspace;
+  logStep.dataset.workspaceId=workspace?workspace.id:'';
+  var title=document.getElementById('workspace-create-title');
+  title.textContent=workspace?'第二步：配置日志数据源 · '+workspaceLabel(workspace):'第一步：连接 GitLab';
+  moveSourcePanel(Boolean(workspace));
+  if(workspace)sharedSources.reload();
+  title.focus();
+}
+function inLogSetup(){
+  return !document.getElementById('workspace-create-page').hidden&&!document.getElementById('workspace-log-step').hidden;
+}
+function showWorkspaceSetup(){if(workspaceBusy)return;setView('projects');workspaceDesigner.showCreate(true);document.getElementById('page-title').textContent='新建 Workspace';document.getElementById('workspace-setup').hidden=false;document.getElementById('create-workspace').hidden=!gitlabConnectionId||!gitlabGroups.length;workspaceMessage(gitlabConnectionId&&gitlabGroups.length?'GitLab 已连接，请选择 Group 并建立 Workspace。':'');showCreationStep(null)}
+function closeWorkspaceSetup(){if(workspaceBusy)return;moveSourcePanel(false);document.getElementById('gitlab-pat').value='';workspaceDesigner.showCreate(false);render(currentState,activeWorkspaceId);document.getElementById('rail-new-workspace').focus()}
+document.getElementById('close-workspace-setup').addEventListener('click',closeWorkspaceSetup);
+document.getElementById('finish-workspace').addEventListener('click',closeWorkspaceSetup);
 function clearGitlabSelection(){gitlabConnectionId='';gitlabGroups=[];document.getElementById('gitlab-picker').hidden=true;document.getElementById('create-workspace').hidden=true;workspaceMessage('')}
 function updateTransportHint(){document.getElementById('gitlab-transport-hint').textContent=document.getElementById('gitlab-instance').value.trim().startsWith('http:')?'当前实例使用 HTTP。Token 和仓库内容会明文传输，请仅在可信内网或 VPN 中连接。':'使用此 GitLab 实例完成账号授权并读取可访问的 Group。'}
 document.getElementById('gitlab-instance').addEventListener('input',function(){clearGitlabSelection();updateTransportHint()});
@@ -147,13 +395,22 @@ var request=oauth?fetch('/api/gitlab/oauth/start?instanceUrl='+encodeURIComponen
 request.catch(function(error){workspaceMessage(error.message,'error')}).finally(function(){connectionBusy=false;workspaceControls()});
 });
 function createWorkspace(){
-if(workspaceBusy||connectionBusy)return;var group=document.getElementById('gitlab-group').value;if(!gitlabConnectionId||!group){workspaceMessage('请先连接 GitLab 并选择 Group。','error');return}
+if(workspaceBusy||connectionBusy||inLogSetup())return;var group=document.getElementById('gitlab-group').value;if(!gitlabConnectionId||!group){workspaceMessage('请先连接 GitLab 并选择 Group。','error');return}
 workspaceBusy=true;workspaceControls();document.getElementById('create-workspace').textContent='正在同步仓库…';workspaceMessage('正在建立 Workspace 并同步仓库，请稍候…','progress');var workspaceId;
-fetch('/api/workspaces',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connectionId:gitlabConnectionId,groupId:group})}).then(jsonResponse).then(function(data){workspaceId=data.workspace.id;return fetch('/api/state')}).then(jsonResponse).then(function(state){render(state,workspaceId);var workspace=groupWorkspaces.find(function(item){return item.id===workspaceId});if(!workspace||workspace.status!=='READY')throw new Error(workspace&&workspace.errorMessage?workspace.errorMessage:'Workspace 仓库同步尚未完成，请检查仓库状态后重试');completedWorkspaceId=workspaceId;document.getElementById('workspace-setup').hidden=true;document.getElementById('create-workspace').hidden=true;document.getElementById('continue-workspace').hidden=false;workspaceMessage(workspace.group+' 已就绪，'+workspace.repositories.length+' 个仓库同步成功。','success');document.getElementById('continue-workspace').focus()}).catch(function(error){workspaceMessage(error.message,'error')}).finally(function(){workspaceBusy=false;workspaceControls();document.getElementById('create-workspace').textContent='建立 Workspace'});
+fetch('/api/workspaces',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connectionId:gitlabConnectionId,groupId:group})}).then(jsonResponse).then(function(data){workspaceId=data.workspace.id;return fetch('/api/state').then(jsonResponse).then(function(state){return {workspaceId:workspaceId,state:state}})}).then(function(result){var created=(result.state.workspaces||[]).find(function(item){return item.id===result.workspaceId});if(!created||created.status!=='READY'){render(result.state);throw new Error(created&&created.errorMessage?created.errorMessage:'Workspace 仓库同步尚未完成，请检查仓库状态后重试')}render(result.state,result.workspaceId);setView('projects');workspaceDesigner.showCreate(true);document.getElementById('gitlab-pat').value='';showCreationStep(created);toast(workspaceLabel(created)+' 已就绪，'+created.repositories.length+' 个仓库已同步')}).catch(function(error){workspaceMessage(error.message,'error')}).finally(function(){workspaceBusy=false;workspaceControls();document.getElementById('create-workspace').textContent='建立并继续'});
 }
-document.getElementById('continue-workspace').addEventListener('click',function(){if(!completedWorkspaceId)return;workspaceDialog.close();configureWorkspace(completedWorkspaceId)});
-document.getElementById('retry-investigation').addEventListener('click',async function(){var id=document.getElementById('task-detail').dataset.task;if(!id)return;this.disabled=true;try{var response=await fetch('/api/tasks/'+encodeURIComponent(id)+'/investigate',{method:'POST'});var data=await response.json();if(!response.ok)throw new Error(data.message||'重新调查失败');toast(data.message);refreshState()}catch(error){toast(error.message)}finally{this.disabled=false}});document.getElementById('close-task-detail').addEventListener('click',function(){document.getElementById('task-detail').close()});document.getElementById('create-workspace').addEventListener('click',createWorkspace);
+
+document.getElementById('retry-investigation').addEventListener('click',async function(){var id=document.getElementById('task-detail').dataset.task;if(!id||this.disabled)return;retryingTask=id;updateRetryControl();try{var response=await fetch('/api/tasks/'+encodeURIComponent(id)+'/investigate',{method:'POST'});var data=await response.json();if(!response.ok)throw new Error(data.message||'重新调查失败');toast(data.message);if(document.getElementById('task-detail').dataset.task===id)detailTask=null;await refreshState()}catch(error){toast(error.message)}finally{retryingTask=null;updateRetryControl()}});document.getElementById('close-task-detail').addEventListener('click',function(){document.getElementById('task-detail').close()});document.getElementById('create-workspace').addEventListener('click',createWorkspace);
 fetch('/api/gitlab/connections').then(jsonResponse).then(function(data){var connection=(data.connections||[]).find(function(item){return item.status==='ACTIVE'});if(!connection)return;gitlabConnectionId=connection.id;document.getElementById('gitlab-instance').value=connection.instanceUrl;updateTransportHint();return fetch('/api/gitlab/connections/'+encodeURIComponent(connection.id)+'/groups').then(jsonResponse).then(showGitlabGroups)}).catch(function(error){workspaceMessage(error.message,'error')});
+${designerScript}
+var formatLogSourceName=${logSourceName.toString()};
+var sharedSources=(${createSharedSources.toString()})(esc,function(){return dataSources.find(function(source){return source.workspaceId===activeWorkspaceId&&source.id===monitorSourceId})},async function(){if(refreshPromise)await refreshPromise;await refreshState()});
+var workspaceDesigner=createWorkspaceDesigner({onSelect:switchWorkspace,onNew:showWorkspaceSetup,onTab:function(tab){
+  var route=tab==='overview'?'projects':tab;
+  markNavigation(route==='designer'||route==='tasks'?'projects':route);
+  history.replaceState(null,'','#'+route);
+  if(tab==='sources')sharedSources.reload();
+}});
 var initial=location.hash.slice(1);setView(titles[initial]?initial:'projects');
 })();
 </script></body></html>`;
