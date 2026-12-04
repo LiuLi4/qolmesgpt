@@ -187,6 +187,7 @@ export class WorkspaceLogSources {
       for (const logstore of logstores) {
         let source = existing.get(logstore);
         if (!source) {
+          if (before.has(logstore)) throw new SlsRequestError(409, "验证期间日志源已删除，请刷新后重试");
           const now = new Date();
           source = await tx.dataSourceConnection.create({ data: {
             workspaceId, slsConnectionId: connectionId, streamKey: `${conn.project}/${logstore}`, type: "ALIYUN_SLS",
@@ -200,6 +201,25 @@ export class WorkspaceLogSources {
       }
       return { sources };
     }, { timeout: 30_000 });
+  }
+
+  async remove(userId: string, workspaceId: string, id: string) {
+    workspaceId = uuid(workspaceId);
+    id = uuid(id);
+    return this.db.$transaction(async tx => {
+      await lockWorkspace(tx, userId, workspaceId);
+      const where = { id, workspaceId, type: "ALIYUN_SLS" as const };
+      const source = await tx.dataSourceConnection.findFirst({ where, select: { streamKey: true } });
+      if (!source) throw new SlsRequestError(404, "当前 Workspace 中没有此共享日志源");
+      if (source.streamKey !== null) {
+        // Keep the source ID for historical events and replay deduplication.
+        await tx.dataSourceConnection.update({ where: { id }, data: { streamKey: null, status: "PAUSED" } });
+        await tx.sLSConsumerState.updateMany({ where: { connectionId: id }, data: {
+          status: "STOPPED", workerId: null, leaseExpiresAt: null, shardAssignments: [],
+        } });
+      }
+      return { id };
+    });
   }
 
   async enable(userId: string, workspaceId: string, id: string) {

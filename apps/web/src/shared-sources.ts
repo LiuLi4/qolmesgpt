@@ -38,7 +38,7 @@ export function logSourceName(source: Pick<LogSource, "logstore" | "project">) {
 }
 
 // Embedded in the served page. Keep runtime dependencies inside the function or pass them in.
-export function createSharedSources(escape: (value: string) => string, selectedSourceId: () => string, refreshState: () => Promise<void>) {
+export function createSharedSources(escape: (value: string) => string, selectedSource: () => (LogSource & { id: string }) | undefined, refreshState: () => Promise<void>) {
   const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const button = (id: string) => el<HTMLButtonElement>(id);
   const input = (id: string) => el<HTMLInputElement>(id);
@@ -60,9 +60,9 @@ export function createSharedSources(escape: (value: string) => string, selectedS
   let query = "";
   const checked = new Set<string>();
 
-  async function api<T>(path: string, body?: unknown): Promise<T> {
-    const response = await fetch("/api/workspaces/" + encodeURIComponent(workspaceId) + "/" + path, body === undefined ? undefined : {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+  async function api<T>(path: string, body?: unknown, method = body === undefined ? "GET" : "POST"): Promise<T> {
+    const response = await fetch("/api/workspaces/" + encodeURIComponent(workspaceId) + "/" + path, body === undefined ? { method } : {
+      method, headers: { "content-type": "application/json" }, body: JSON.stringify(body)
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.message || "日志数据源请求失败");
@@ -79,6 +79,7 @@ export function createSharedSources(escape: (value: string) => string, selectedS
     for (const id of fields) input(id).disabled = blocked;
     for (const id of ["save-project-connection", "close-source-editor", "search-stores", "renew-project-connection"]) button(id).disabled = blocked;
     button("enable-source").disabled = blocked;
+    button("delete-source").disabled = blocked;
     button("more-stores").disabled = blocked || reading;
     button("add-stores").disabled = blocked || reading || !checked.size;
     button("add-stores").textContent = checked.size ? "添加所选 Logstore（" + checked.size + "）" : "添加所选 Logstore";
@@ -86,12 +87,23 @@ export function createSharedSources(escape: (value: string) => string, selectedS
   }
 
   button("enable-source").addEventListener("click", () => {
-    const sourceId = selectedSourceId();
+    const sourceId = selectedSource()?.id;
     if (!sourceId || button("enable-source").hidden) return;
     void mutate("source-list-status", async current => {
       await api("log-sources/"+encodeURIComponent(sourceId)+"/enable", {});
       if (current()) await reloadAfterSave("source-list-status", "验证通过，日志源已启用。", current);
     });
+  });
+
+  button("delete-source").addEventListener("click", () => {
+    const source = selectedSource();
+    if (!source || mutating || !ready) return;
+    const name = source.logstore + " / " + source.project;
+    if (!confirm("从当前 Workspace 删除日志源「" + name + "」？删除后将停止采集，已采集的日志和调查记录会保留。")) return;
+    void mutate("source-list-status", async current => {
+      await api("log-sources/" + encodeURIComponent(source.id), undefined, "DELETE");
+      if (current()) await reloadAfterSave("source-list-status", "已删除日志源「" + name + "」。", current);
+    }, "正在删除日志源…");
   });
 
   async function load(): Promise<boolean> {
@@ -184,13 +196,13 @@ export function createSharedSources(escape: (value: string) => string, selectedS
     el("source-editor-status").textContent = "";
   }
 
-  async function mutate(statusId: string, action: (current: () => boolean) => Promise<void>) {
+  async function mutate(statusId: string, action: (current: () => boolean) => Promise<void>, pending = "正在验证并保存…") {
     if (mutating || !ready) return;
     const version = workspaceVersion;
     const current = () => version === workspaceVersion;
     mutating = true;
     updateControls();
-    el(statusId).textContent = "正在验证并保存…";
+    el(statusId).textContent = pending;
     try { await action(current); }
     catch (error) { if (current()) el(statusId).textContent = (error as Error).message; }
     finally { if (current()) { mutating = false; updateControls(); } }

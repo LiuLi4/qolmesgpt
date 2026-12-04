@@ -15,7 +15,7 @@ export function connectionCredentials(body: Body, env = process.env): ReturnType
 }
 
 export async function handleWorkspaceLogSources(req: IncomingMessage, res: ServerResponse, url: URL, read: Reader, send: Sender) {
-  const match = /^\/api\/workspaces\/([^/]+)\/(log-sources|sls-connections)(?:\/([^/]+)\/(enable|logstores))?$/.exec(url.pathname);
+  const match = /^\/api\/workspaces\/([^/]+)\/(log-sources|sls-connections)(?:\/([^/]+)(?:\/(enable|logstores))?)?$/.exec(url.pathname);
   if (!match) return false;
   if (req.method === "POST" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
     throw new SlsRequestError(415, "日志源请求必须使用 application/json");
@@ -23,6 +23,8 @@ export async function handleWorkspaceLogSources(req: IncomingMessage, res: Serve
   const { userId, workspaceSources: service } = await getWebRuntime();
   if (resource === "log-sources" && !id && req.method === "GET") {
     send(res, 200, await service.overview(userId, workspaceId));
+  } else if (resource === "log-sources" && id && !action && req.method === "DELETE") {
+    send(res, 200, await service.remove(userId, workspaceId, id));
   } else if (resource === "sls-connections" && !id && req.method === "POST") {
     const body = await read(req);
     send(res, 200, await service.connect(userId, workspaceId, { endpoint: body.endpoint, project: body.project, ...connectionCredentials(body) }));

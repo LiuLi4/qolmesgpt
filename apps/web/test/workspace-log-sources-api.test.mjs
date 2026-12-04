@@ -81,4 +81,27 @@ test("HTTP connection, directory and shared source routes authenticate workspace
   assert.equal((await fetch(base + "/log-sources")).status, 404);
   assert.equal((await fetch(base + directory)).status, 404);
   assert.equal((await post("/log-sources", { ...selection, userId: user.id })).status, 404);
+  const remove = () => fetch(base + "/log-sources/" + source.id, { method: "DELETE" });
+  assert.equal((await remove()).status, 404);
+  runtime.userId = user.id;
+  const event = await p.errorEvent.create({ data: { dataSourceConnectionId: source.id, sourcePositionKey: "saved",
+    sourceTimestamp: new Date(), logEvidenceJson: { msg: "saved error" }, fingerprint: "saved" } });
+  const task = await p.investigationTask.create({ data: { workspaceId: workspace.id, errorEventId: event.id } });
+  await p.sLSConsumerState.create({ data: { connectionId: source.id, consumerGroup: "group", workerId: "active",
+    status: "RUNNING", leaseExpiresAt: new Date(Date.now()+30_000), shardAssignments: [1], checkpointSummary: { position: "saved" } } });
+  assert.equal((await remove()).status, 200);
+  assert.equal((await remove()).status, 200);
+  assert.deepEqual((await (await fetch(base + "/log-sources")).json()).sources, []);
+  assert.equal((await (await fetch(base + directory)).json()).items[0].configured, false);
+  assert.equal((await post(`/log-sources/${source.id}/enable`, {})).status, 404);
+  const archived = await p.dataSourceConnection.findUniqueOrThrow({ where: { id: source.id }, include: { consumerState: true } });
+  assert.equal(archived.status, "PAUSED");
+  assert.equal(archived.consumerState.workerId, null);
+  assert.equal(archived.consumerState.status, "STOPPED");
+  assert.deepEqual(archived.consumerState.checkpointSummary, { position: "saved" });
+  assert.equal((await p.investigationTask.findUniqueOrThrow({ where: { id: task.id }, include: { errorEvent: true } })).errorEvent.dataSourceConnectionId, source.id);
+  const replacement = (await (await post("/log-sources", selection)).json()).sources[0];
+  assert.notEqual(replacement.id, source.id);
+  await remove();
+  assert.equal((await (await fetch(base + "/log-sources")).json()).sources[0].id, replacement.id);
 });

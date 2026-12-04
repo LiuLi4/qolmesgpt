@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { page } from "../dist/ui.js";
 
 // Run the served page script against a small DOM/HTTP fixture without adding a browser dependency.
-async function openPage(workspaces, sources = [], tasks = [], hash = "#projects", projects = []) {
+async function openPage(workspaces, sources = [], tasks = [], hash = "#projects", projects = [], confirm = () => false) {
   const intervals = [];
   const storage = new Map();
   let stateCalls = 0;
@@ -78,7 +78,7 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
   };
   const response = (data) => ({ ok: true, json: async () => data });
   runInNewContext(page.match(/<script>([\s\S]*?)<\/script>/)[1], {
-    document, location, URLSearchParams, history: { replaceState: (_state, _title, hash) => { location.hash = hash; } },
+    document, location, confirm, URLSearchParams, history: { replaceState: (_state, _title, hash) => { location.hash = hash; } },
     setTimeout() {}, setInterval(callback) { intervals.push(callback); },
     localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     fetch: async (url, options) => {
@@ -94,10 +94,10 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
       if (url === "/api/workspaces") { createCalls++; return new Promise((resolve) => { pendingCreate = resolve; }); }
       if (url.includes("/log-sources") || url.includes("/sls-connections")) {
         const id = url.split("/")[3];
-        const body = options && JSON.parse(options.body);
+        const body = options?.body && JSON.parse(options.body);
         sourceRequests.push({url, body});
         if (url.endsWith("/log-sources")) {
-          if (!options) return response({connections: connections.get(id) || [], sources: state.sources.filter(s => s.workspaceId === id)});
+          if (!options || options.method === "GET") return response({connections: connections.get(id) || [], sources: state.sources.filter(s => s.workspaceId === id)});
           if (body.logstores.includes("unreadable")) return {ok:false,json:async()=>({message:"Logstore read denied"})};
           const connection = connections.get(id).find(c => c.id === body.connectionId);
           const saved = body.logstores.map(logstore=>({id:id+"-"+logstore, workspaceId:id, project:connection.project, endpoint:connection.endpoint,
@@ -117,6 +117,11 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
           const configured = state.sources.some(s=>s.workspaceId===id && s.project===connection.project && s.logstore===name);
           return response({items:[{name, configured}],
             nextOffset:params.get("search")||params.get("offset")!=="0"?null:1});
+        }
+        if (options?.method === "DELETE") {
+          const sourceId = url.split("/")[5];
+          state = { ...state, sources: state.sources.filter(s => s.workspaceId !== id || s.id !== sourceId) };
+          return response({ id: sourceId });
         }
         if (url.endsWith("/enable")) {
           const source = state.sources.find(s=>s.workspaceId===id && s.id===url.split("/")[5]);
@@ -490,6 +495,34 @@ test("the same stream can report a confirmed repository and a separate pending t
   el("automation-toggle").click();
   await setImmediate();
   assert.equal(el("retry-investigation").disabled,true);
+});
+
+test("deleting the selected stream confirms its name, refreshes the monitor and handles the last stream", async () => {
+  const second = { ...source(), id: "second", logstore: "billing" };
+  let allow = false;
+  const prompts = [];
+  const ui = await openPage([workspace("ready")], [source(), second], [], "#sources", [], message => {
+    prompts.push(message);
+    return allow;
+  });
+  const el = id => ui.elements.get(id);
+  const deletes = () => ui.sourceRequests.filter(r => r.url.endsWith("/log-sources/second"));
+  el("monitor-source").change("second");
+  el("delete-source").click();
+  assert.match(prompts[0], /billing \/ custom-project/);
+  assert.equal(deletes().length, 0);
+  allow = true;
+  el("show-history").click();
+  el("delete-source").click();
+  await setImmediate();
+  assert.equal(deletes().length, 1);
+  assert.equal(el("history-panel").hidden, true);
+  assert.equal(el("monitor-source").value, source().id);
+  assert.equal(el("monitor-source-picker").hidden, true);
+  el("delete-source").click();
+  await setImmediate();
+  assert.equal(el("monitor-source-info").hidden, true);
+  assert.match(el("workspace-monitor").innerHTML, /尚未配置共享日志源/);
 });
 
 test("paused and unverified shared streams require explicit enablement",async()=>{
