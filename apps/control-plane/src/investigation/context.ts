@@ -40,7 +40,7 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
     if (!origins.has(scoped)) origins.set(scoped, await sources.cachedOrigin(job.workspaceId, sourceId, record));
     return origins.get(scoped) ?? null;
   }
-  const collection = { queries: 0, sourcesQueried: 0, rowsReturned: 0, rowsCorrelated: 0 };
+  const collection: { eligibleSources?: number; queries: number; sourcesQueried: number; rowsReturned: number; rowsCorrelated: number } = { queries: 0, sourcesQueried: 0, rowsReturned: 0, rowsCorrelated: 0 };
   const queriedSources = new Set<string>();
   let remainingMs = 20_000;
   let incomplete = false;
@@ -52,8 +52,12 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
     if (!requests.length) return;
     const start = Date.now();
     const end = Math.min(deadline, start + remainingMs);
-    const fetchCandidates = async () => {
-      const eligible = await sources.listEnabled(undefined, { ...job, excludeSourceIds: [...visited] }, [...(localOnly ? localOwners : []), ...preferred.keys()]);
+    const fetchCandidates = async (): Promise<EnabledSlsSource[]> => {
+      const eligible = await sources.listEnabled(undefined, {
+        ...job, excludeSourceIds: [...visited], localOwnerIds: localOnly ? [...localOwners] : [],
+        onEligibleCount: collection.eligibleSources === undefined ? count => { collection.eligibleSources = count; } : undefined,
+        onUnavailable: id => { visited.add(id); gap(`${id}: source credentials or configuration unavailable; not queried`); },
+      }, [...(localOnly ? localOwners : []), ...preferred.keys()]);
       return eligible.filter((source) => !visited.has(source.id) && (!localOnly || source.id === job.triggerSourceId || source.mappedProjectIds?.some((id) => localOwners.has(id))) && (job.workspaceId ? source.workspaceId === job.workspaceId : source.projectId === job.projectId && !source.workspaceId));
     };
     function priority(source: EnabledSlsSource) {
@@ -63,9 +67,19 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
       return 3;
     }
     try {
-      let candidates = await fetchCandidates();
-      while (candidates.length) {
-        if (visited.size >= 10) { gap("Log source budget reached (10 sources)"); break; }
+      let candidates: EnabledSlsSource[] = [];
+      for (;;) {
+        if (!candidates.length) {
+          const previous = visited.size;
+          candidates = await fetchCandidates();
+          // An entire page may be unavailable. Keep paging only when exclusions advanced.
+          if (!candidates.length) {
+            if (visited.size > previous && Date.now() < end) continue;
+            if (visited.size > previous) gap("Log context collection time budget reached");
+            break;
+          }
+        }
+        if (collection.queries >= 60) { gap("Log query budget reached (60 queries); source/request coverage incomplete"); break; }
         if (Date.now() >= end) { gap("Log context collection time budget reached"); break; }
         candidates.sort((a, b) => priority(a) - priority(b));
         const source = candidates.shift()!;
@@ -81,6 +95,7 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
           const time = new Date(String(event.timestamp)).getTime();
           if (!id || !Number.isFinite(time)) continue;
           if (!trace && event.originProjectId && source.id !== event.sourceId && !source.mappedProjectIds?.includes(String(event.originProjectId))) continue;
+          if (collection.queries >= 60) { gap("Log query budget reached (60 queries); source/request coverage incomplete"); break; }
           collection.queries++;
           queriedSources.add(source.id);
           collection.sourcesQueried = queriedSources.size;
@@ -102,12 +117,12 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
             if (classify(record).isError) errorEntries.add(entry);
           }
           collection.rowsCorrelated += matched.length - before;
-          diagnostics.push(`${source.id}: ${result.status}${result.errorCode ? ` (${result.errorCode})` : ""}; trace/request=${id}; ±5min; limit=100; returned=${result.records.length}; correlated=${matched.length - before}`);
+          diagnostics.push(`${source.id} (${source.project}/${source.logstore}): ${result.status}${result.errorCode ? ` (${result.errorCode})` : ""}; trace/request=${id}; ±5min; limit=100; returned=${result.records.length}; correlated=${matched.length - before}`);
         }
         relatedLogs.push(...matched);
         const previous = preferred.size;
         discover?.(matched);
-        if (preferred.size > previous && visited.size < 10) candidates = await fetchCandidates();
+        if (preferred.size > previous) candidates = [];
       }
     } finally { remainingMs = Math.max(0, remainingMs - (Date.now() - start)); }
   }
@@ -181,7 +196,7 @@ export async function prepareInvestigation(job: InvestigationJob, sources: Prism
       if (codeEvidence.join("").length > 35_000) break;
     } catch { diagnostics.push(`${repo.projectPath}: code checkout unavailable or search failed`); }
   }
-  // Both loops are bounded: at most 6 requests * 10 sources * 100 records plus 200 stored events.
+  // Both loops are bounded: at most 60 SLS queries * 100 records plus 200 stored events.
   // Leave the final budget decision to the shared packer so no intermediate slice silently drops evidence.
   relatedLogs.unshift({ contextDiagnostics: diagnostics, logCollection: collector.collection, sampledRequests, note: "Context is bounded; empty results do not prove absence of errors." });
   return { ...job, relatedLogs: relatedLogs as InvestigationJob["relatedLogs"], codeEvidence };

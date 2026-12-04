@@ -174,9 +174,9 @@ test("explicit and dynamically discovered upstream repositories get SLS slots ah
   assert.ok(preferences[0]?.includes("processor"));
   assert.ok(queried.indexOf("processor") < 2 && queried.indexOf("shipping") < 3);
   assert.ok(queried.includes("billing"));
-  assert.equal(queried.length, 10);
-  assert.equal(new Set(queried).size, 10);
-  assert.ok(ans.evidenceIncomplete);
+  assert.equal(queried.length, all.length);
+  assert.equal(new Set(queried).size, all.length);
+  assert.equal(ans.evidenceIncomplete, false);
   assert.deepEqual(ans.repositoryVersions?.map((r) => r.projectId), ["entry", "processor", "shipping", "billing"]);
 });
 
@@ -290,4 +290,28 @@ test("module revisions require the exact saved project and host and do not overr
   for (const path of ["other.test/g/cache", "git.test/else/cache", "git.test/cache"]) assert.deepEqual(pins(`require ${path} ${version}`), []);
   assert.deepEqual(pins(`require git.test/g/cache ${version}\nreplace git.test/g/cache => ../cache`), []);
   assert.deepEqual(pins("require git.test/g/cache v1.2.3"), []);
+});
+
+test("follow a trace past the first page; skip unavailable pages and report a partial search at the query limit", async () => {
+  const all = Array.from({ length: 75 }, (_, i) => enabledSource("warehouse-" + i, "warehouse"));
+  const sources = { listEnabled: async (_id, scope) => {
+    scope.onEligibleCount?.(all.length);
+    const page = all.filter(s => !scope.excludeSourceIds.includes(s.id)).slice(0, 11);
+    return page.filter(s => {
+      if (all.indexOf(s) >= 11) return true;
+      scope.onUnavailable(s.id); return false;
+    });
+  } } as unknown as PrismaSlsDetectionStore;
+  const queried = new Set<string>();
+  const adapter = { search: async (source) => {
+    assert.ok(!queried.has(source.id)); queried.add(source.id);
+    return { status: "no_data", records: [] };
+  } } as unknown as AliyunSlsAdapter;
+  const report = await prepareInvestigation(base, sources, "/missing", adapter, async repo => fixedSnapshot(repo));
+  assert.ok(queried.has("warehouse-70"));
+  assert.equal(queried.size, 60);
+  const stats = report.relatedLogs[0] as { logCollection: { eligibleSources: number }; contextDiagnostics: string[] };
+  assert.equal(stats.logCollection.eligibleSources, 75);
+  assert.ok(stats.contextDiagnostics.some(s => s.includes("60 queries")));
+  assert.equal(report.evidenceIncomplete, true);
 });

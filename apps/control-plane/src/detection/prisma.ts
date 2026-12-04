@@ -149,6 +149,15 @@ const eligibleSource: Prisma.DataSourceConnectionWhereInput = {
   streamKey: { not: null },
 };
 
+interface InvestigationSourceScope extends Scope {
+  triggerSourceId?: string;
+  originProjectId?: string | null;
+  excludeSourceIds?: readonly string[];
+  localOwnerIds?: readonly string[];
+  onUnavailable?: (id: string) => void;
+  onEligibleCount?: (count: number) => void;
+}
+
 export class PrismaSlsDetectionStore {
   constructor(private readonly prisma: PrismaClient, private readonly keys: KeyProvider) {}
 
@@ -179,16 +188,21 @@ export class PrismaSlsDetectionStore {
     return cachedWorkloadOrigin(this.prisma, workspaceId, sourceId, record);
   }
 
-  async listEnabled(connectionId?: string, scope?: Scope & { triggerSourceId?: string; originProjectId?: string | null; excludeSourceIds?: readonly string[] }, preferredProjects: readonly string[] = []): Promise<EnabledSlsSource[]> {
+  async listEnabled(connectionId?: string, scope?: InvestigationSourceScope, preferredProjects: readonly string[] = []): Promise<EnabledSlsSource[]> {
     const where: Prisma.DataSourceConnectionWhereInput = {
       ...eligibleSource, type: "ALIYUN_SLS",
       ...(scope ? { workspaceId: scope.workspaceId ?? null, ...(scope.workspaceId ? {} : { projectId: scope.projectId }) } : {}),
+      ...(scope?.localOwnerIds?.length ? { OR: [
+        ...(scope.triggerSourceId ? [{ id: scope.triggerSourceId }] : []),
+        { workloadMappings: { some: { projectId: { in: [...scope.localOwnerIds] }, repository: { active: true } } } },
+      ] } : {}),
       ...(connectionId ? { id: connectionId } : scope?.excludeSourceIds?.length ? { id: { notIn: [...scope.excludeSourceIds] } } : {}),
     };
     const preferences = [...new Set([...preferredProjects, ...(scope?.originProjectId ? [scope.originProjectId] : [])])];
     const select = { id: true, projectId: true, workspaceId: true,
       workloadMappings: { where: { projectId: { in: preferences }, repository: { active: true } }, select: { projectId: true }, distinct: "projectId" as const }, configJson: true, credentialsCiphertext: true, updatedAt: true, enabledAt: true } as const;
-    // Investigation context handles ten sources plus an overflow indicator. The consumer still lists every eligible source.
+    // Investigations fetch a bounded page and exclude visited IDs on the next read.
+    if (scope?.onEligibleCount) scope.onEligibleCount(await this.prisma.dataSourceConnection.count({ where }));
     const connections = scope ? [] : await this.prisma.dataSourceConnection.findMany({ where, select });
     if (scope) {
       const append = async (filter: Prisma.DataSourceConnectionWhereInput) => {
@@ -226,6 +240,7 @@ export class PrismaSlsDetectionStore {
           ...(typeof secrets.securityToken === "string" && secrets.securityToken ? { securityToken: secrets.securityToken } : {}),
         });
       } catch {
+        scope?.onUnavailable?.(connection.id);
         await this.prisma.sLSConsumerState.upsert({
           where: { connectionId: connection.id },
           create: { connectionId: connection.id, consumerGroup: `qolmesgpt-${connection.id}`, status: "FAILED", checkpointSummary: { lagging: true, errorCode: "INVALID_CREDENTIAL_CONFIG" } },
