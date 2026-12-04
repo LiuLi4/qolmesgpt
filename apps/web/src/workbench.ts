@@ -114,8 +114,6 @@ button[aria-pressed="true"] { border-color: var(--accent-border); background: va
 .task-card:hover, .task-card:focus-visible { border-color: var(--accent-border); }
 .task-card h4 { margin: 13px 0 6px; }
 .task-card .button { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
-.source-monitor-link { color: #3c50b6; }
-#shared-source-rows .workspace + .workspace { margin-top: 10px; padding-top: 10px; }
 @media (min-width: 741px) and (max-width: 900px) {
   .shell.workspace-rail-open { grid-template-rows: auto 1fr; }
   .workspace-rail-open .sidebar { grid-row: 1 / 3; }

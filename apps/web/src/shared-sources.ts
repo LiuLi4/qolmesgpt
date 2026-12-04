@@ -1,12 +1,11 @@
 type ProjectConnection = { id: string; project: string; endpoint: string };
-type LogSource = { id: string; project: string; endpoint: string; logstore: string; status: string };
-type SourceList = { connections: ProjectConnection[]; sources: LogSource[] };
+type LogSource = { project: string; logstore: string };
+type SourceList = { connections: ProjectConnection[] };
 type DirectoryItem = { name: string; configured: boolean };
 type DirectoryPage = { items: DirectoryItem[]; nextOffset: number | null };
 
 export const sharedSourcesMarkup = `<section class="card" id="shared-sources-panel" aria-label="Workspace 共享日志数据源">
-<div class="section-title"><h3>共享日志数据源</h3><div class="toolbar"><button class="button ghost" id="reload-source-rows">刷新配置</button><button class="button primary" id="configure-source" aria-haspopup="dialog" aria-controls="shared-source-editor" disabled>添加日志源</button></div></div>
-<p class="muted" id="source-list-status" role="status"></p><div id="shared-source-rows"></div>
+<div class="toolbar source-add-action"><button class="button primary" id="configure-source" aria-haspopup="dialog" aria-controls="shared-source-editor" disabled>添加日志源</button></div>
 <dialog class="workspace-dialog shared-source-editor" id="shared-source-editor" aria-labelledby="source-editor-heading">
 <div class="section-title"><h4 id="source-editor-heading" tabindex="-1">添加共享日志源</h4><button class="button ghost" id="close-source-editor">关闭配置</button></div>
 <div class="field"><label for="project-connection">SLS Project 连接</label><select id="project-connection"></select></div>
@@ -25,8 +24,9 @@ export const sharedSourcesMarkup = `<section class="card" id="shared-sources-pan
 
 export const sharedSourcesStyles = `
 #shared-sources-panel{margin-bottom:16px}#shared-sources-panel h4{margin:0}
-#shared-sources-panel .workspace{gap:12px;align-items:flex-start}
-.source-monitor-link{display:block;border:0;background:transparent;text-align:left;text-decoration:underline;text-underline-offset:3px;padding:6px 0;overflow-wrap:anywhere;color:inherit;cursor:pointer}
+#shared-sources-panel .source-add-action{justify-content:flex-end}
+#monitor-source-name,#monitor-endpoint{overflow-wrap:anywhere}
+#monitor-source-info{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0 16px}
 .shared-source-editor h4{font-size:18px;overflow-wrap:anywhere}.shared-source-editor .field{margin-bottom:12px}.shared-source-editor .toolbar input{flex:1;min-width:140px}
 #store-options{display:grid;gap:8px;margin:16px 0;max-height:320px;overflow:auto}
 #store-options label{display:flex;align-items:baseline;gap:8px;overflow-wrap:anywhere}
@@ -38,7 +38,7 @@ export function logSourceName(source: Pick<LogSource, "logstore" | "project">) {
 }
 
 // Embedded in the served page. Keep runtime dependencies inside the function or pass them in.
-export function createSharedSources(escape: (value: string) => string, sourceName: typeof logSourceName, monitor: (sourceId: string) => void, refreshState: () => Promise<void>) {
+export function createSharedSources(escape: (value: string) => string, selectedSourceId: () => string, refreshState: () => Promise<void>) {
   const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const button = (id: string) => el<HTMLButtonElement>(id);
   const input = (id: string) => el<HTMLInputElement>(id);
@@ -47,7 +47,7 @@ export function createSharedSources(escape: (value: string) => string, sourceNam
   const fields = ["new-project-name", "new-project-endpoint", "new-project-key", "new-project-secret", "new-project-token"];
   let workspaceId = "";
   let ready = false;
-  let snapshot: SourceList = { connections: [], sources: [] };
+  let snapshot: SourceList = { connections: [] };
   let connectionId = "";
   let workspaceVersion = 0;
   let listVersion = 0;
@@ -78,33 +78,21 @@ export function createSharedSources(escape: (value: string) => string, sourceNam
     connectionSelect.disabled = blocked;
     for (const id of fields) input(id).disabled = blocked;
     for (const id of ["save-project-connection", "close-source-editor", "search-stores", "renew-project-connection"]) button(id).disabled = blocked;
-    button("reload-source-rows").disabled = mutating || !workspaceId;
+    button("enable-source").disabled = blocked;
     button("more-stores").disabled = blocked || reading;
     button("add-stores").disabled = blocked || reading || !checked.size;
     button("add-stores").textContent = checked.size ? "添加所选 Logstore（" + checked.size + "）" : "添加所选 Logstore";
     button("configure-source").disabled = blocked;
-    document.querySelectorAll<HTMLButtonElement>("[data-enable-id]").forEach(b => { b.disabled = blocked; });
   }
 
-  const statusLabels: Record<string, string> = { CONFIGURED: "已配置", FAILED: "验证失败", VERIFIED: "已验证", ENABLED: "已启用", PAUSED: "已暂停" };
-  function renderRows() {
-    el("shared-source-rows").innerHTML = snapshot.sources.map(source => {
-      const enable = source.status === "ENABLED" ? "" :
-        '<button class="button" data-enable-id="'+escape(source.id)+'">验证并启用</button>';
-      return '<div class="workspace"><div><button class="source-monitor-link" data-monitor-id="'+escape(source.id)+'">'+
-        escape(sourceName(source))+'</button><small>'+escape(source.endpoint)+'</small></div><div class="toolbar"><span class="status">'+
-        escape(statusLabels[source.status] || source.status)+'</span>'+enable+'</div></div>';
-    }).join("");
-    document.querySelectorAll<HTMLButtonElement>("[data-monitor-id]").forEach(b => b.addEventListener("click", () => monitor(b.dataset.monitorId!)));
-    document.querySelectorAll<HTMLButtonElement>("[data-enable-id]").forEach(b => b.addEventListener("click", () => {
-      const sourceId = b.dataset.enableId!;
-      void mutate("source-list-status", async current => {
-        await api("log-sources/"+encodeURIComponent(sourceId)+"/enable", {});
-        if (current()) await reloadAfterSave("source-list-status", "验证通过，日志源已启用。", current);
-      });
-    }));
-    updateControls();
-  }
+  button("enable-source").addEventListener("click", () => {
+    const sourceId = selectedSourceId();
+    if (!sourceId || button("enable-source").hidden) return;
+    void mutate("source-list-status", async current => {
+      await api("log-sources/"+encodeURIComponent(sourceId)+"/enable", {});
+      if (current()) await reloadAfterSave("source-list-status", "验证通过，日志源已启用。", current);
+    });
+  });
 
   async function load(): Promise<boolean> {
     if (!workspaceId) return false;
@@ -113,8 +101,7 @@ export function createSharedSources(escape: (value: string) => string, sourceNam
       const data = await api<SourceList>("log-sources");
       if (request !== listVersion) return false;
       snapshot = data;
-      renderRows();
-      el("source-list-status").textContent = data.sources.length ? "" : "当前 Workspace 尚未配置共享日志源。";
+      el("source-list-status").textContent = "";
       return true;
     } catch (error) {
       if (request === listVersion) el("source-list-status").textContent = "读取配置失败：" + (error as Error).message;
@@ -212,7 +199,7 @@ export function createSharedSources(escape: (value: string) => string, sourceNam
   async function reloadAfterSave(statusId: string, message: string, current: () => boolean) {
     const loaded = await load();
     if (!current()) return;
-    el(statusId).textContent = loaded ? message : "已保存。配置列表刷新失败，请点击“刷新配置”。";
+    el(statusId).textContent = loaded ? message : "已保存。配置列表刷新失败，请点击“刷新数据”。";
     await refreshState();
   }
 
@@ -225,7 +212,6 @@ export function createSharedSources(escape: (value: string) => string, sourceNam
     renderConnections();
     selectConnection();
   });
-  button("reload-source-rows").addEventListener("click", () => { if (!mutating) void load(); });
   editor.addEventListener("cancel", event => {
     event.preventDefault();
     if (!mutating) closeEditor();
@@ -281,8 +267,8 @@ export function createSharedSources(escape: (value: string) => string, sourceNam
       if (id === workspaceId && ready === canEdit) return;
       workspaceVersion++; listVersion++;
       workspaceId = id; ready = canEdit; mutating = false; connectionId = "";
-      snapshot = { connections: [], sources: [] };
-      closeEditor(); renderRows();
+      snapshot = { connections: [] };
+      closeEditor(); updateControls();
       el("source-list-status").textContent = id ? "正在加载共享日志源…" : "请先选择 Workspace。";
       if (id) void load();
     },
