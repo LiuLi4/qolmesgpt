@@ -110,6 +110,11 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
         const id = url.split("/")[3];
         const body = options?.body && JSON.parse(options.body);
         sourceRequests.push({url, body});
+        if (url.endsWith("/error-rules")) {
+          const sourceId = url.split("/")[5];
+          state.sources = state.sources.map(s => s.workspaceId === id && s.id === sourceId ? {...s,errorRules:body} : s);
+          return response({errorRules:body});
+        }
         if (url.endsWith("/log-sources")) {
           if (!options || options.method === "GET") return response({connections: connections.get(id) || [], sources: state.sources.filter(s => s.workspaceId === id)});
           if (body.logstores.includes("unreadable")) return {ok:false,json:async()=>({message:"Logstore read denied"})};
@@ -686,4 +691,25 @@ test("workspace rename preserves drafts across refresh and updates every workspa
   assert.match(el("page-title").textContent, /交易平台/);
   ui.workspaceChoices[1].click();
   assert.equal(el("workspace-detail-name").textContent, "acme/second");
+});
+
+test("source rules edit the selected Logstore and retain typed values across a telemetry refresh", async () => {
+  const errorRules = {minLevel:50,minStatus:500,keywords:["error","failed"],ignorePhrases:[]};
+  const stream = {...source(),errorRules};
+  const ui = await openPage([workspace("ready")], [stream,{...stream,id:"other",logstore:"other"}], [], "#sources");
+  const el = id => ui.elements.get(id);
+  el("edit-error-rules").click();
+  assert.equal(el("error-rules-editor").open,true);
+  el("rule-ignore").input("failed=0");
+  await ui.tick();
+  assert.equal(el("rule-ignore").value,"failed=0");
+  el("error-rules-form").dispatch("submit");
+  await ui.tick();
+  assert.equal(el("error-rules-editor").open,false);
+  assert.deepEqual(ui.sourceRequests.find(r=>r.url.endsWith("/error-rules")), {
+    url:"/api/workspaces/ready/log-sources/source-1/error-rules",body:{...errorRules,ignorePhrases:["failed=0"]},
+  });
+  el("monitor-source").change("other");
+  el("edit-error-rules").click();
+  assert.equal(el("rule-ignore").value,"");
 });

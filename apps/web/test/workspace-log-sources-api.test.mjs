@@ -5,7 +5,7 @@ import test from "node:test";
 import { getWebRuntime } from "../dist/control-plane.js";
 import { connectionCredentials } from "../dist/workspace-log-sources.js";
 import { isolatedDatabase } from "../../control-plane/test/database-fixture.ts";
-import { WorkspaceLogSources } from "@qolmesgpt/control-plane";
+import { PrismaSlsDetectionStore, WorkspaceLogSources } from "@qolmesgpt/control-plane";
 import { decryptSecret, encryptSecret } from "@qolmesgpt/security";
 
 test("SLS credentials come from one complete input, including its own session token", () => {
@@ -72,12 +72,31 @@ test("HTTP connection, directory and shared source routes authenticate workspace
   assert.equal((await post(`/log-sources/${source.id}/enable`, {})).status, 200);
   assert.equal((await post("/log-source-bindings", selection)).status, 404);
   assert.equal((await post(`/log-sources/${source.id}/adopt`, {})).status, 404);
+  const rulesPath = `/log-sources/${source.id}/error-rules`;
+  const rules = { minLevel: null, minStatus: 502, keywords: ["failed", "异常"], ignorePhrases: ["failed=0"] };
+  assert.equal((await post(rulesPath, {...rules, minLevel: -1})).status, 400);
+  assert.equal((await post(rulesPath, { minLevel: null, minStatus: null, keywords: [], ignorePhrases: [] })).status, 400);
+  assert.deepEqual(await (await post(rulesPath, rules)).json(), { errorRules: rules });
+  const store = new PrismaSlsDetectionStore(p, keys);
+  const [configured] = await store.listEnabled(source.id);
+  assert.deepEqual(configured.errorRules, rules);
+  const batches = [
+    {msg:"正常完成 failed=0", level:50}, {msg:"failed=0 额度异常"}, {msg:"failed=0",status:502}, {msg:"failed=01"},
+  ].map((record,i)=>({record:{...record,__time__:1794818108},sourcePositionKey:"rule-"+i}));
+  assert.equal(await store.claim(source.id, "test-group", "rules-worker"), true);
+  await store.persist(configured, batches.slice(0,2), "rules-worker");
+  await store.release(source.id,"rules-worker");
+  await store.persist(configured, batches.slice(2));
+  const events = await p.errorEvent.findMany({where:{dataSourceConnectionId:source.id}, select:{sourcePositionKey:true}, orderBy:{sourcePositionKey:"asc"}});
+  assert.deepEqual(events.map(e=>e.sourcePositionKey),["rule-1","rule-2","rule-3"]);
   const data = await (await fetch(base + "/log-sources")).json();
   assert.deepEqual(Object.keys(data).sort(), ["connections", "sources"]);
   assert.equal(data.sources[0].status, "ENABLED");
+  assert.deepEqual(data.sources[0].errorRules, rules);
   assert.deepEqual((await (await fetch(base + directory)).json()).items, [{ name: "frontend", configured: true }]);
   assert.doesNotMatch(JSON.stringify(data), /test-secret|test-key|Ciphertext|sample-private/);
   runtime.userId = outsider.id;
+  assert.equal((await post(rulesPath, rules)).status,404);
   assert.equal((await fetch(base + "/log-sources")).status, 404);
   assert.equal((await fetch(base + directory)).status, 404);
   assert.equal((await post("/log-sources", { ...selection, userId: user.id })).status, 404);
@@ -87,7 +106,7 @@ test("HTTP connection, directory and shared source routes authenticate workspace
   const event = await p.errorEvent.create({ data: { dataSourceConnectionId: source.id, sourcePositionKey: "saved",
     sourceTimestamp: new Date(), logEvidenceJson: { msg: "saved error" }, fingerprint: "saved" } });
   const task = await p.investigationTask.create({ data: { workspaceId: workspace.id, errorEventId: event.id } });
-  await p.sLSConsumerState.create({ data: { connectionId: source.id, consumerGroup: "group", workerId: "active",
+  await p.sLSConsumerState.update({ where: {connectionId:source.id}, data: { consumerGroup: "group", workerId: "active",
     status: "RUNNING", leaseExpiresAt: new Date(Date.now()+30_000), shardAssignments: [1], checkpointSummary: { position: "saved" } } });
   assert.equal((await remove()).status, 200);
   assert.equal((await remove()).status, 200);

@@ -4,6 +4,8 @@ import { slsDirectoryFactory, type SlsDirectoryFactory } from "./client.js";
 import { slsProjectSettings, validLogstore } from "./config.js";
 import { lockWorkspace, uuid, SlsRequestError, workspaceScope } from "./scope.js";
 
+import { defaultSlsErrorRules, parseSlsErrorRules } from "./classifier.js";
+
 type Database = PrismaClient | Prisma.TransactionClient;
 type Input = Record<string, unknown>;
 interface Credentials { accessKeyId: string; accessKeySecret: string; securityToken?: string }
@@ -18,7 +20,7 @@ function object(value: unknown): Input {
 
 function sourceSummary(source: Source) {
   const config = object(source.configJson);
-  return { id: source.id, endpoint: String(config.endpoint ?? ""), project: String(config.project ?? ""), logstore: String(config.logstore ?? ""), status: source.status };
+  return { id: source.id, endpoint: String(config.endpoint ?? ""), project: String(config.project ?? ""), logstore: String(config.logstore ?? ""), errorRules: config.errorRules ?? defaultSlsErrorRules, status: source.status };
 }
 
 export function slsCredentials(input: Input): Credentials {
@@ -201,6 +203,22 @@ export class WorkspaceLogSources {
       }
       return { sources };
     }, { timeout: 30_000 });
+  }
+
+  async setErrorRules(userId: string, workspaceId: string, id: string, input: unknown) {
+    workspaceId = uuid(workspaceId);
+    id = uuid(id);
+    const rules = parseSlsErrorRules(input);
+    return this.db.$transaction(async tx => {
+      await lockWorkspace(tx, userId, workspaceId);
+      const source = await tx.dataSourceConnection.findFirst({
+        where: { id, workspaceId, type: "ALIYUN_SLS", streamKey: { not: null } }, select: { configJson: true },
+      });
+      if (!source) throw new SlsRequestError(404, "当前 Workspace 中没有此共享日志源");
+      const config = source.configJson as Prisma.JsonObject;
+      await tx.dataSourceConnection.update({ where: { id }, data: { configJson: { ...config, errorRules: rules } } });
+      return { errorRules: rules };
+    });
   }
 
   async remove(userId: string, workspaceId: string, id: string) {

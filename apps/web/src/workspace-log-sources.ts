@@ -15,7 +15,7 @@ export function connectionCredentials(body: Body, env = process.env): ReturnType
 }
 
 export async function handleWorkspaceLogSources(req: IncomingMessage, res: ServerResponse, url: URL, read: Reader, send: Sender) {
-  const match = /^\/api\/workspaces\/([^/]+)\/(log-sources|sls-connections)(?:\/([^/]+)(?:\/(enable|logstores))?)?$/.exec(url.pathname);
+  const match = /^\/api\/workspaces\/([^/]+)\/(log-sources|sls-connections)(?:\/([^/]+)(?:\/(enable|logstores|error-rules))?)?$/.exec(url.pathname);
   if (!match) return false;
   if (req.method === "POST" && req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
     throw new SlsRequestError(415, "日志源请求必须使用 application/json");
@@ -35,6 +35,8 @@ export async function handleWorkspaceLogSources(req: IncomingMessage, res: Serve
     send(res, 200, await service.directory(userId, workspaceId, id, url.searchParams.get("search") ?? "", Number(offset), Number(limit)));
   } else if (resource === "log-sources" && !id && req.method === "POST") {
     send(res, 200, await service.configure(userId, workspaceId, await read(req)));
+  } else if (resource === "log-sources" && id && action === "error-rules" && req.method === "POST") {
+    send(res, 200, await service.setErrorRules(userId, workspaceId, id, await read(req)));
   } else if (resource === "log-sources" && id && action === "enable" && req.method === "POST") {
     await read(req);
     send(res, 200, await service.enable(userId, workspaceId, id));

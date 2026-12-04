@@ -1,6 +1,6 @@
 import { handleWorkspaceLogSources } from "./workspace-log-sources.js";
 import { logSourceName } from "./shared-sources.js";
-import { SlsRequestError, WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
+import { defaultSlsErrorRules, SlsRequestError, WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
 import { WorkspaceAutomationService } from "@qolmesgpt/control-plane";
 import { PrismaInvestigationStore } from "@qolmesgpt/control-plane";
 import { backfillSls, AliyunSlsConsumerProtocol } from "@qolmesgpt/workers";
@@ -152,6 +152,7 @@ async function statePayload(workspaceId?: string, includeCompleted = false) {
       name: "Aliyun SLS",
       project: String(config.project ?? ""),
       logstore: String(config.logstore ?? ""),
+      errorRules: config.errorRules ?? defaultSlsErrorRules,
       endpoint: String(config.endpoint ?? ""),
       consumerGroup: source.consumerState?.consumerGroup ?? String(config.consumerGroup ?? ""),
       status: source.status,

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { classifySlsError } from "../integrations/sls/classifier.js";
+import { classifySlsError, createSlsClassifier } from "../integrations/sls/classifier.js";
 import { AliyunSlsAdapter } from "../integrations/sls/adapter.js";
 import { packInvestigationEvidence, prioritizeEvidence, requestKey, evidenceCorrelation, evidenceFields, evidenceIdOf, completionLog } from "./evidence.js";
 import { repositoryAliases, referencedProjects } from "./repository-leads.js";
@@ -28,6 +28,8 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
   }).slice(0, 6).map(object);
   const localOwners = new Set(requests.map((e) => e.originProjectId).filter((id): id is string => typeof id === "string"));
   const localOnly = localOwners.size > 0 && requests.every((e) => e.originProjectId && !evidenceCorrelation(e).traceId);
+  // Stored events already passed the source rules in effect when they were ingested.
+  const errorEntries = new Set(initialLogs.filter(entry => object(entry).eventId || classifySlsError(evidenceFields(entry)).isError));
   const visited = new Set<string>();
   const origins = new Map<string, string | null>();
   async function lookup(sourceId: string, record: unknown) {
@@ -67,6 +69,7 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
         const source = candidates.shift()!;
         if (priority(source) === 3 && (mode === "targeted" || (mode === "initial" && visited.size >= 8))) break;
         visited.add(source.id);
+        const classify = source.errorRules ? createSlsClassifier(source.errorRules) : classifySlsError;
         const matched: unknown[] = [];
         for (const event of requests) {
           if (Date.now() >= end) { gap("Log context collection time budget reached"); break; }
@@ -87,8 +90,10 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
             const originProjectId = await lookup(source.id, record);
             if (!trace && (event.originProjectId ?? null) !== originProjectId) continue;
             if (!trace && ((log.service ?? "") !== (fields.service ?? "") || (!fields.service && source.id !== event.sourceId))) continue;
-            matched.push({ sourceId: source.id, originProjectId, traceId: live.traceId, requestId: live.requestId,
-              timestamp: new Date(Number.isFinite(sourceTime) ? sourceTime : time).toISOString(), log: evidence(record, [source.accessKeyId, source.accessKeySecret, source.securityToken ?? ""]) });
+            const entry = { sourceId: source.id, originProjectId, traceId: live.traceId, requestId: live.requestId,
+              timestamp: new Date(Number.isFinite(sourceTime) ? sourceTime : time).toISOString(), log: evidence(record, [source.accessKeyId, source.accessKeySecret, source.securityToken ?? ""]) };
+            matched.push(entry);
+            if (classify(record).isError) errorEntries.add(entry);
           }
         }
         relatedLogs.push(...matched);
@@ -98,7 +103,7 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
       }
     } finally { remainingMs = Math.max(0, remainingMs - (Date.now() - start)); }
   }
-  return { collect, sampledRequests: requests.length, get incomplete() { return incomplete; } };
+  return { collect, errorEntries, sampledRequests: requests.length, get incomplete() { return incomplete; } };
 }
 
 function searchTerms(anchor: unknown, relatedLogs: readonly unknown[]) {
@@ -243,7 +248,7 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
         ranInitial = true;
         await collector.collect(leads, "initial", discover);
       } else if (leads.size > previousLeads) await collector.collect(leads, "targeted", discover);
-      const diagnosticLogs = logs.filter((entry) => object(entry).originProjectId === repo.id && !completionLog(entry) && classifySlsError(evidenceFields(entry)).isError);
+      const diagnosticLogs = logs.filter((entry) => object(entry).originProjectId === repo.id && !completionLog(entry) && collector.errorEntries.has(entry));
       const selected = packInvestigationEvidence(diagnosticLogs, 16_000, 3);
       if (selected.coverage.omittedLogs > 0) {
         evidenceIncomplete = true;
@@ -290,7 +295,7 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
   for (const version of versions) {
     const index = diagnosticsChecked.get(version.projectId);
     if (index === undefined) continue;
-    const late = logs.slice(index).find((entry) => object(entry).originProjectId === version.projectId && !completionLog(entry) && classifySlsError(evidenceFields(entry)).isError);
+    const late = logs.slice(index).find((entry) => object(entry).originProjectId === version.projectId && !completionLog(entry) && collector.errorEntries.has(entry));
     if (late) {
       evidenceIncomplete = true;
       version.errorCode ??= "REPOSITORY_LATE_DIAGNOSTIC";

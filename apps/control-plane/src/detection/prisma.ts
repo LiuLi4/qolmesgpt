@@ -1,7 +1,7 @@
 import { Prisma, type PrismaClient } from "../generated/prisma/client.js";
 import { decryptSecret, redact, type KeyProvider } from "@qolmesgpt/security";
 import { parseEncryptedSecret } from "../integrations/gitlab/types.js";
-import { classifySlsError } from "../integrations/sls/classifier.js";
+import { classifySlsError, createSlsClassifier, parseSlsErrorRules, type SlsErrorRules } from "../integrations/sls/classifier.js";
 import { aggregationIdentity, REQUEST_WINDOW_MS, AGGREGATION_DELAY_MS } from "./aggregation.js";
 
 import { cachedWorkloadOrigin, workloadIdentity } from "../investigation/workload-origin.js";
@@ -14,6 +14,7 @@ export interface DetectionLog {
 export interface EnabledSlsSource {
   readonly id: string;
   readonly revision: number;
+  readonly errorRules?: SlsErrorRules;
   readonly enabledAt: Date;
   readonly projectId: string | null;
   readonly workspaceId?: string | null;
@@ -209,6 +210,7 @@ export class PrismaSlsDetectionStore {
         enabled.push({
           id: connection.id,
           revision: connection.updatedAt.getTime(),
+          ...(settings.errorRules ? { errorRules: parseSlsErrorRules(settings.errorRules) } : {}),
           enabledAt: connection.enabledAt ?? connection.updatedAt,
           projectId: connection.projectId,
           workspaceId: connection.workspaceId,
@@ -232,10 +234,11 @@ export class PrismaSlsDetectionStore {
     return enabled;
   }
 
-  async persist(source: Pick<EnabledSlsSource, "id" | "projectId"> & Partial<Pick<EnabledSlsSource, "workspaceId" | "accessKeyId" | "accessKeySecret" | "securityToken">>, logs: readonly DetectionLog[], workerId?: string): Promise<number> {
+  async persist(source: Pick<EnabledSlsSource, "id" | "projectId"> & Partial<Pick<EnabledSlsSource, "workspaceId" | "errorRules" | "accessKeyId" | "accessKeySecret" | "securityToken">>, logs: readonly DetectionLog[], workerId?: string): Promise<number> {
     if (workerId && !(await this.renew(source.id, workerId))) throw new Error("SLS worker lost its connection lease");
+    const classify = source.errorRules ? createSlsClassifier(source.errorRules) : classifySlsError;
     const matches = [...new Map(logs
-      .filter(({ record }) => classifySlsError(record).isError)
+      .filter(({ record }) => classify(record).isError)
       .map((log) => [requiredString(log.sourcePositionKey, "source position"), log])).values()];
     if (!matches.length) return 0;
     let created = 0;
