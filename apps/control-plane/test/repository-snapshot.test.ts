@@ -35,9 +35,16 @@ test("investigation fetches selected branch latest SHA, retains immutable reads,
   const references = await first.references!(new Map([["g/payments", "pay"], ["shipping", "ship"], ["g/private", "private"]]));
   assert.deepEqual(references.sort((a,b)=>a.projectId.localeCompare(b.projectId)), [{ projectId: "pay", location: "README.md:1" }, { projectId: "ship", location: "app-config.yml:1" }]);
   await writeFile(resolve(repo, "docs.md"), "private text: calls processor\n".repeat(6_000));
+  await writeFile(resolve(repo, "go.mod"), `module example.test/catalog\nrequire ${new URL(instanceUrl).host}/g/cache.git v0.0.0-20251209120000-abcdef123456\n`);
+  await writeFile(resolve(repo, "cache.py"), 'def lookup(code):\n    if code == "CACHE.COLD":\n        return loadPreviousVersion()\n');
   const latest=await commit("export const unrelated = 2;\n");
   await writeFile(resolve(repo,"local.txt"),"keep edits");
   const next=await snapshotRepository(root,input); t.after(()=>next.close()); assert.equal(next.version.commitSha,latest);
+  assert.deepEqual([...(await next.dependencyPins!(new Map([["g/cache", "cache"]]))).values()], [{ revision: "abcdef123456", location: "go.mod:2" }]);
+  const facts = await next.structure!(["CACHE.COLD"], false);
+  assert.equal(facts[0]?.kind, "matching condition");
+  assert.equal(facts[0]?.file, "cache.py");
+  assert.deepEqual(facts[0]?.calls, ["loadPreviousVersion"]);
   let partial = false;
   const bounded = await next.references!(new Map([["processor", "p"]]), () => { partial = true; });
   assert.equal(partial, true);

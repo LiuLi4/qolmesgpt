@@ -4,19 +4,22 @@ import { devNull } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { safeWorkspacePath } from "../workspace/group.js";
-import { referencedProjects } from "./repository-leads.js";
+import { inspectSource, type SourceFact } from "./source-structure.js";
+import { goModulePins, referencedProjects } from "./repository-leads.js";
 import { validBranch } from "../workspace/repositories.js";
 
 const exec = promisify(execFile);
 export interface RepositoryVersion {
   projectId: string; projectPath: string; branch: string; commitSha: string | null;
   reason?: string;
-  diagnosticMatches?: { evidenceId: string; locations: string[] }[];
+  diagnosticMatches?: { evidenceId: string; locations: string[]; externalResult?: boolean }[];
   readAt: string; status: "READ" | "FAILED"; errorCode?: string;
 }
 export interface RepositorySnapshot {
   version: RepositoryVersion;
   search(terms: readonly string[]): Promise<string[]>;
+  dependencyPins?(aliases: ReadonlyMap<string, string>): Promise<ReturnType<typeof goModulePins>>;
+  structure?(terms: readonly string[], definitions: boolean): Promise<(SourceFact & { file: string })[]>;
   references?(aliases: ReadonlyMap<string, string>, onPartial?: () => void): Promise<{ projectId: string; location: string }[]>;
   close(): Promise<void>;
 }
@@ -49,6 +52,42 @@ export async function snapshotRepository(root: string, input: { projectId: strin
         let output = "";
         try { output = await run(args); } catch (error) { if ((error as { code?: number }).code !== 1) throw new Error("REPOSITORY_SEARCH_FAILED"); }
         return [...new Set(output.split("\n").flatMap((line) => { const m = /^[a-f0-9]+:([^:]+):(\d+):/.exec(line); return m ? [`${m[1]}:${m[2]}`] : []; }))].slice(0, 60);
+      },
+      dependencyPins: async aliases => {
+        const files = (await run(["ls-tree", "--name-only", commitSha, "--", "go.mod", "go.work"])).trim().split("\n");
+        if (!files.includes("go.mod") || files.includes("go.work") || Number(await run(["cat-file", "-s", commitSha + ":go.mod"])) > 100_000) return new Map();
+        return goModulePins(await run(["cat-file", "blob", commitSha + ":go.mod"]), origin.host, aliases);
+      },
+      structure: async (terms, definitions) => {
+        const needles = [...new Set(terms)].filter(term => term.length >= 4 && term.length <= 100 && !/[\r\n\0]/.test(term)).slice(0, 12);
+        if (!needles.length) return [];
+        const paths = ["*.ts", "*.tsx", "*.js", "*.py", "*.go", "*.java", ":(exclude,icase)*config*", ":(exclude,icase)*secret*", ":(exclude)*lock*", ":(exclude)*vendor/*", ":(exclude)*node_modules/*"];
+        if (definitions) paths.push(":(exclude,icase)*test*", ":(exclude)*.spec.*");
+        let output: string;
+        try { output = await run(["grep", "-n", "-I", "-o", "-F", ...needles.flatMap(term => ["-e", term]), commitSha, "--", ...paths]); }
+        catch (error) {
+          if ((error as { code?: number }).code === 1) return [];
+          throw new Error("REPOSITORY_SEARCH_FAILED");
+        }
+        const files = new Map<string, { line: number; term: string }[]>();
+        for (const row of output.split("\n")) {
+          const match = /^[a-f0-9]+:([\w./-]+):(\d+):(.+)$/.exec(row);
+          if (!match || !needles.includes(match[3]!)) continue;
+          const file = match[1]!;
+          if (!files.has(file) && files.size < 8) files.set(file, []);
+          const hits = files.get(file);
+          if (hits && hits.length < 40) hits.push({ line: Number(match[2]), term: match[3]! });
+        }
+        const facts: (SourceFact & { file: string })[] = [];
+        for (const [file, hits] of files) {
+          if (Date.now() >= deadline) throw new Error("REPOSITORY_SNAPSHOT_TIMEOUT");
+          const blob = commitSha + ":" + file;
+          if (Number(await run(["cat-file", "-s", blob])) > 240_000) continue;
+          const source = await run(["cat-file", "blob", blob]);
+          const found = await inspectSource(file, source, hits, definitions, Math.min(deadline, Date.now() + 700));
+          for (const fact of found) if (facts.length < 16) facts.push({ file, ...fact });
+        }
+        return facts;
       },
       references: async (aliases, onPartial) => {
         if (!aliases.size) return [];

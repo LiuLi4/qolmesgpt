@@ -38,14 +38,26 @@ export function evidenceCorrelation(value: unknown) {
 export function requestKey(value: unknown): string {
   return evidenceCorrelation(value).correlationKey ?? String(object(value).eventId ?? "");
 }
-function time(value: unknown): string {
-  const e = object(value); const f = evidenceFields(value);
+function recordedTime(value: unknown, f = evidenceFields(value)): string {
+  const e = object(value);
   const exact = Number(f.time);
   if (Number.isFinite(exact) && exact > 1_000_000_000_000 && Number.isFinite(new Date(exact).getTime())) return new Date(exact).toISOString();
   const d = new Date(String(e.timestamp ?? f._time_ ?? ""));
   if (Number.isFinite(d.getTime())) return d.toISOString();
   const unix = Number(f.__time__);
   return Number.isFinite(unix) && Number.isFinite(new Date(unix * 1000).getTime()) ? new Date(unix * 1000).toISOString() : "";
+}
+
+// SLS may store only the second. Refine it only when the embedded timestamp agrees.
+function time(value: unknown): string {
+  const fields = evidenceFields(value);
+  const recorded = recordedTime(value, fields);
+  const ts = fields.ts;
+  const exact = typeof ts === "number" || (typeof ts === "string" && /^\d{13}$/.test(ts)) ? Number(ts) :
+    typeof ts === "string" && /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(ts) ? Date.parse(ts) : NaN;
+  const base = Date.parse(recorded);
+  return Number.isFinite(exact) && base % 1000 === 0 && Math.floor(exact / 1000) === base / 1000
+    ? new Date(exact).toISOString() : recorded;
 }
 
 /** First retain one example of each diagnostic signature, then spread remaining budget over requests. */
@@ -67,10 +79,10 @@ export function prioritizeEvidence(values: readonly unknown[]): unknown[] {
 
 export function evidenceIdOf(value: unknown): string {
   const entry = object(value);
-  return String(entry.eventId ?? entry.evidenceId ?? `context:${createHash("sha256").update(JSON.stringify([entry.sourceId, time(value), requestKey(value), evidenceFields(value)])).digest("hex").slice(0, 24)}`);
+  return String(entry.eventId ?? entry.evidenceId ?? `context:${createHash("sha256").update(JSON.stringify([entry.sourceId, recordedTime(value), requestKey(value), evidenceFields(value)])).digest("hex").slice(0, 24)}`);
 }
 
-const PREFERRED = ["msg", "message", "err", "error", "errorCode", "code", "stack", "type", "name", "status", "method", "route", "routeTemplate", "path", "url", "upstream", "provider", "durationMs", "service", "component", "tenantId", "tenant", "traceId", "requestId", "spanId", "parentSpanId", "time", "__time__"];
+const PREFERRED = ["msg", "message", "err", "error", "errorCode", "code", "providerSubCode", "subCode", "providerCode", "operation", "failureStage", "httpStatus", "stack", "type", "name", "status", "method", "route", "routeTemplate", "path", "url", "upstream", "provider", "durationMs", "service", "component", "tenantId", "tenant", "traceId", "requestId", "spanId", "parentSpanId", "time", "__time__"];
 function compact(value: unknown, depth = 0): unknown {
   if (typeof value === "string") return value.length > 1000 ? value.slice(0, 1000) + "…[truncated]" : value;
   if (depth > 3) return "[depth limit]";
@@ -102,7 +114,8 @@ export function packInvestigationEvidence(values: readonly unknown[], maxCharact
       try { JSON.parse(fields.content); } catch { log.content = compact(fields.content); }
     }
     if (JSON.stringify(log) !== JSON.stringify(fields)) compactedLogs++;
-    const record = { evidenceId, sourceId: entry.sourceId, originProjectId: entry.originProjectId, timestamp: time(value), requestKey: requestKey(value), traceId, requestId, log };
+    const provenance = entry.eventId ? "stored-event" : entry.provenance === "sls-context" ? "sls-context" : undefined;
+    const record = { evidenceId, provenance, sourceId: entry.sourceId, originProjectId: entry.originProjectId, timestamp: time(value), requestKey: requestKey(value), traceId, requestId, log };
     const length = JSON.stringify(record).length + 1;
     if (size + length > maxCharacters || records.length >= maxRecords) {
       const name = String(fields.msg ?? fields.message ?? "unknown").slice(0, 200);

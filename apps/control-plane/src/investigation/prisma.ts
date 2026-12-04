@@ -31,13 +31,14 @@ export interface InvestigationResult {
 }
 
 export class PrismaInvestigationStore {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(private readonly prisma: PrismaClient, private readonly claimTaskId?: string) {}
 
   async claim(owner: string, now = new Date(), leaseMs = 300_000): Promise<InvestigationJob | null> {
     return this.prisma.$transaction(async (tx) => {
       const candidate = await tx.outboxMessage.findFirst({
         where: {
           eventType: "InvestigationRequested",
+          aggregateId: this.claimTaskId,
           task: { OR: [{ workspaceId: null }, { workspace: { automationEnabled: true } }], mergedIntoTaskId: null, status: { in: ["INVESTIGATION_PENDING", "INVESTIGATING"] }, approvals: { none: {} } },
           availableAt: { lte: now },
           OR: [{ claimedAt: null }, { claimedAt: { lt: new Date(now.getTime() - leaseMs) } }],

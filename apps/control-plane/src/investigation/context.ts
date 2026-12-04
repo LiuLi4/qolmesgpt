@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { classifySlsError, createSlsClassifier } from "../integrations/sls/classifier.js";
 import { AliyunSlsAdapter } from "../integrations/sls/adapter.js";
 import { packInvestigationEvidence, prioritizeEvidence, requestKey, evidenceCorrelation, evidenceFields, evidenceIdOf, completionLog } from "./evidence.js";
-import { repositoryAliases, referencedProjects } from "./repository-leads.js";
+import { repositoryAliases, referencedProjects, type goModulePins } from "./repository-leads.js";
 import { correlationIdentity, logFields } from "../detection/aggregation.js";
 import { evidence, type EnabledSlsSource, type PrismaSlsDetectionStore } from "../detection/prisma.js";
 import { workloadIdentity } from "./workload-origin.js";
@@ -40,6 +40,8 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
     if (!origins.has(scoped)) origins.set(scoped, await sources.cachedOrigin(job.workspaceId, sourceId, record));
     return origins.get(scoped) ?? null;
   }
+  const collection = { queries: 0, sourcesQueried: 0, rowsReturned: 0, rowsCorrelated: 0 };
+  const queriedSources = new Set<string>();
   let remainingMs = 20_000;
   let incomplete = false;
   function gap(message: string) {
@@ -79,9 +81,13 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
           const time = new Date(String(event.timestamp)).getTime();
           if (!id || !Number.isFinite(time)) continue;
           if (!trace && event.originProjectId && source.id !== event.sourceId && !source.mappedProjectIds?.includes(String(event.originProjectId))) continue;
+          collection.queries++;
+          queriedSources.add(source.id);
+          collection.sourcesQueried = queriedSources.size;
           const result = await adapter.search(source, `"${id}"`, { from: new Date(time - 5 * 60_000), to: new Date(time + 5 * 60_000) }, 100, Math.max(1, end - Date.now()));
           if (result.status === "failed") incomplete = true;
-          diagnostics.push(`${source.id}: ${result.status}${result.errorCode ? ` (${result.errorCode})` : ""}; trace/request=${id}; ±5min; limit=100`);
+          collection.rowsReturned += result.records.length;
+          const before = matched.length;
           for (const record of result.records) {
             const log = logFields(record);
             const live = correlationIdentity(log);
@@ -90,11 +96,13 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
             const originProjectId = await lookup(source.id, record);
             if (!trace && (event.originProjectId ?? null) !== originProjectId) continue;
             if (!trace && ((log.service ?? "") !== (fields.service ?? "") || (!fields.service && source.id !== event.sourceId))) continue;
-            const entry = { sourceId: source.id, originProjectId, traceId: live.traceId, requestId: live.requestId,
+            const entry = { provenance: "sls-context", sourceId: source.id, originProjectId, traceId: live.traceId, requestId: live.requestId,
               timestamp: new Date(Number.isFinite(sourceTime) ? sourceTime : time).toISOString(), log: evidence(record, [source.accessKeyId, source.accessKeySecret, source.securityToken ?? ""]) };
             matched.push(entry);
             if (classify(record).isError) errorEntries.add(entry);
           }
+          collection.rowsCorrelated += matched.length - before;
+          diagnostics.push(`${source.id}: ${result.status}${result.errorCode ? ` (${result.errorCode})` : ""}; trace/request=${id}; ±5min; limit=100; returned=${result.records.length}; correlated=${matched.length - before}`);
         }
         relatedLogs.push(...matched);
         const previous = preferred.size;
@@ -103,7 +111,19 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
       }
     } finally { remainingMs = Math.max(0, remainingMs - (Date.now() - start)); }
   }
-  return { collect, errorEntries, sampledRequests: requests.length, get incomplete() { return incomplete; } };
+  return { collect, collection, errorEntries, sampledRequests: requests.length, get incomplete() { return incomplete; } };
+}
+
+/** External systems often report a broad numeric result and a more specific symbolic subcode. */
+function diagnosticMarkers(fields: Record<string, unknown>): string[] {
+  const err = object(fields.err);
+  const error = object(fields.error);
+  const codes = [fields.providerSubCode, fields.subCode, fields.errorCode, err.code, error.code, fields.providerCode, fields.code]
+    .filter((value): value is string => typeof value === "string" && /^[A-Za-z0-9_.:-]{4,100}$/.test(value) && /[a-z]/i.test(value));
+  const messages = [err.message, error.message, fields.msg, fields.message]
+    .filter((value): value is string => typeof value === "string" && value.trim().length >= 4 && value.length <= 100 && !/[\r\n]/.test(value)
+      && !/^(?:request (?:failed|completed|finished|ended)|internal server error|bad gateway|service unavailable|gateway timeout|unknown error|error)$/i.test(value.trim()));
+  return [...new Set([...codes, ...messages])];
 }
 
 function searchTerms(anchor: unknown, relatedLogs: readonly unknown[]) {
@@ -113,7 +133,7 @@ function searchTerms(anchor: unknown, relatedLogs: readonly unknown[]) {
   const text = JSON.stringify(packInvestigationEvidence(relatedLogs).records);
   for (const entry of prioritizeEvidence(relatedLogs).filter((value) => !completionLog(value)).slice(0, 30)) {
     const f = evidenceFields(entry);
-    for (const value of [f.errorCode, object(f.err).code, object(f.error).code, f.route, f.routeTemplate]) if (typeof value === "string" && /^[A-Za-z0-9_./:-]{3,100}$/.test(value)) terms.add(value);
+    for (const value of [...diagnosticMarkers(f), f.operation, f.route, f.routeTemplate]) if (typeof value === "string" && /^[A-Za-z0-9_./:-]{3,100}$/.test(value)) terms.add(value);
     const message = String(f.msg ?? f.message ?? "");
     if (message.length >= 4 && message.length <= 100 && !/[\r\n]/.test(message)) terms.add(message);
   }
@@ -163,7 +183,7 @@ export async function prepareInvestigation(job: InvestigationJob, sources: Prism
   }
   // Both loops are bounded: at most 6 requests * 10 sources * 100 records plus 200 stored events.
   // Leave the final budget decision to the shared packer so no intermediate slice silently drops evidence.
-  relatedLogs.unshift({ contextDiagnostics: diagnostics, sampledRequests, note: "Context is bounded; empty results do not prove absence of errors." });
+  relatedLogs.unshift({ contextDiagnostics: diagnostics, logCollection: collector.collection, sampledRequests, note: "Context is bounded; empty results do not prove absence of errors." });
   return { ...job, relatedLogs: relatedLogs as InvestigationJob["relatedLogs"], codeEvidence };
 }
 
@@ -213,6 +233,14 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
   const diagnosticsChecked = new Map<string, number>();
   let ranInitial = false;
   let evidenceIncomplete = searchAliases.size < [...aliases].filter(([, id]) => id !== originId).length;
+  // Name matches in a related repository are candidates until an import or package pin corroborates them.
+  const originCalls = new Set<string>();
+  const structureEvidence: string[] = [];
+  let structureBudget = 18_000;
+  let declaredPins: ReturnType<typeof goModulePins> = new Map();
+  const anchorFields = evidenceFields(anchor);
+  const telemetryTerms = [anchorFields.operation, anchorFields.event, anchorFields.failureStage]
+    .filter((v): v is string => typeof v === "string" && /^[A-Za-z][\w.:-]{4,99}$/.test(v));
   async function inspect(repo: Repo, reason: string) {
     visited.add(repo.id);
     let snapshot: RepositorySnapshot | undefined;
@@ -232,6 +260,11 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
         diagnostics.push(`${repo.projectPath}: ${version.errorCode}; code location search incomplete`);
       }
       const previousLeads = leads.size;
+      if (repo.id === originId && snapshot.dependencyPins) {
+        try { declaredPins = await snapshot.dependencyPins(searchAliases); }
+        catch { diagnostics.push(`${repo.projectPath}: dependency manifest unavailable`); evidenceIncomplete = true; }
+        for (const [id, pin] of declaredPins) addLead(id, `依赖声明 ${repo.projectPath}@${version.commitSha} ${pin.location} · revision ${pin.revision}`);
+      }
       if (snapshot.references) {
         const candidates = new Map([...searchAliases].filter(([, id]) => !visited.has(id)));
         try {
@@ -255,13 +288,47 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
         diagnostics.push(`${repo.projectPath}: 诊断日志超过单仓代码核对上限，${selected.coverage.omittedLogs} 条未核对。`);
       }
       diagnosticsChecked.set(repo.id, logs.length);
+      const explained = new Set<string>();
+      async function addStructure(terms: string[], definitions: boolean, trail: string) {
+        if (!snapshot?.structure || !terms.length || structureBudget < 512) return;
+        const facts = await snapshot.structure(terms, definitions);
+        const prefix = `Static structure in ${repo.projectPath}@${version.commitSha}; ${trail}: `;
+        const selectedFacts = [];
+        let size = prefix.length + 2;
+        for (const fact of facts) {
+          const length = JSON.stringify(fact).length + 1;
+          if (length + size > Math.min(9_000, structureBudget)) continue;
+          selectedFacts.push(fact); size += length;
+          if (repo.id === originId && fact.kind === "matching condition") {
+            for (const call of fact.calls ?? []) if (originCalls.size < 12) originCalls.add(call);
+          }
+        }
+        if (selectedFacts.length) { structureEvidence.push(prefix + JSON.stringify(selectedFacts)); structureBudget -= size; }
+      }
       for (const record of selected.records) {
         const fields = evidenceFields(record);
-        const markers = [fields.errorCode, object(fields.err).code, object(fields.error).code, object(fields.err).message, object(fields.error).message, fields.msg, fields.message]
-          .filter((v): v is string => typeof v === "string" && v.trim().length >= 4 && v.length <= 100 && !/[\r\n]/.test(v) && !/^(?:request (?:failed|completed|finished|ended)|internal server error|bad gateway|service unavailable|gateway timeout|unknown error|error)$/i.test(v.trim()));
+        const markers = diagnosticMarkers(fields);
         if (!markers.length) continue;
         const matches = (await snapshot.search(markers)).slice(0, 8);
-        if (matches.length) version.diagnosticMatches!.push({ evidenceId: String(record.evidenceId), locations: matches });
+        if (matches.length) version.diagnosticMatches!.push({
+          evidenceId: String(record.evidenceId), locations: matches,
+          ...((fields.providerSubCode || fields.providerCode) ? { externalResult: true } : {}),
+        });
+        const key = JSON.stringify(markers);
+        if (matches.length && !explained.has(key)) {
+          explained.add(key);
+          await addStructure(markers, false, `diagnostic ${record.evidenceId}; marker scope and related test declarations`);
+        }
+      }
+      if (repo.id !== originId) {
+        const pin = declaredPins.get(repo.id);
+        const revision = pin ? `reporting repository ${pin.location} declares ${pin.revision}; dependency snapshot SHA ${version.commitSha?.startsWith(pin.revision) ? "matches" : "differs from"} that revision. This is source manifest evidence, not deployment verification` : "name match only";
+        await addStructure([...originCalls], true, "candidate definitions of calls observed in the reporting handler; " + revision);
+        if (pin && version.commitSha?.startsWith(pin.revision)) {
+          for (const term of new Set(telemetryTerms)) {
+            await addStructure([term], false, `anchor telemetry term ${term}; corroborate against handler calls, not every matching emitter was executed; ${revision}`);
+          }
+        }
       }
     } catch (error) {
       const errorCode = errorClassification(error);
@@ -304,6 +371,6 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
   }
   if (versions.some((v) => v.errorCode === "REPOSITORY_BUDGET_EXCEEDED")) diagnostics.push("关联仓调查达到仓库数量或时间上限，证据不完整。");
   if (!leads.size) diagnostics.push("未发现指向其他已保存仓库的调用或同请求证据。");
-  logs.unshift({ contextDiagnostics: diagnostics, sampledRequests: collector.sampledRequests, note: "关联关系只说明调查路径，根因仍需代码与错误日志共同支持。" });
-  return { ...job, relatedLogs: logs as InvestigationJob["relatedLogs"], repositoryVersions: versions, codeEvidence, evidenceIncomplete: evidenceIncomplete || collector.incomplete };
+  logs.unshift({ contextDiagnostics: diagnostics, logCollection: collector.collection, sampledRequests: collector.sampledRequests, note: "关联关系只说明调查路径，根因仍需代码与错误日志共同支持。" });
+  return { ...job, relatedLogs: logs as InvestigationJob["relatedLogs"], repositoryVersions: versions, codeEvidence: [...structureEvidence, ...codeEvidence], evidenceIncomplete: evidenceIncomplete || collector.incomplete };
 }

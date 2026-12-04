@@ -39,7 +39,8 @@ test("unidentified work parks without an outbox, retries, and only attributes ma
     const remote = await event(other.id, "orders", task.id, workloadKey);
     const unrelated = await event(shared.id, "orders", undefined, workloadKey);
     await store.retry(task.id);
-    const first = await store.claim("first");
+    assert.equal(await new PrismaInvestigationStore(p, randomUUID()).claim("unrelated"), null);
+    const first = await new PrismaInvestigationStore(p, task.id).claim("first");
     assert.ok(first);
     assert.equal(await runtime.prepare(first, "first"), null);
     const parked = await p.investigationTask.findUniqueOrThrow({ where: { id: task.id } });

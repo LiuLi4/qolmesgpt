@@ -16,3 +16,15 @@ test("evidence packing preserves diagnostic types, stable IDs, chronology and ex
   assert.match(JSON.stringify(packed.records), /C0001/);
   assert.deepEqual(packed, packInvestigationEvidence(values, 4000));
 });
+
+test("matching embedded milliseconds order SLS rows while contradictory timestamps preserve the source clock", () => {
+  const timestamp = "2026-12-04T00:00:00.000Z";
+  const base = Date.parse(timestamp);
+  const row = (id: string, ts: string) => ({ eventId: id, traceId: "shared", timestamp, log: { ts } });
+  const rows = [row("a", String(base + 734)), row("z", String(base + 671)), row("x", "2026-12-05T00:00:00.100Z")];
+  const { records } = packInvestigationEvidence(rows);
+  assert.deepEqual(records.map(r => r.evidenceId), ["x", "z", "a"]);
+  assert.equal(records[0]?.timestamp, timestamp);
+  assert.equal(records[1]?.timestamp, "2026-12-04T00:00:00.671Z");
+  assert.equal(records[1]?.provenance, "stored-event");
+});

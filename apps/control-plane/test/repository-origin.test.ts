@@ -9,7 +9,7 @@ import { packInvestigationEvidence, requestKey } from "../dist/investigation/evi
 import { prepareInvestigation } from "../dist/investigation/context.js";
 import type { InvestigationJob } from "../dist/investigation/prisma.js";
 import type { AliyunSlsAdapter } from "../dist/integrations/sls/adapter.js";
-import { referencedProjects, repositoryAliases } from "../dist/investigation/repository-leads.js";
+import { goModulePins, referencedProjects, repositoryAliases } from "../dist/investigation/repository-leads.js";
 
 test("bounded stored evidence retains the workload tags from a large SLS record", () => {
   const tags = { "__tag__:_pod_name_": "orders-prod", "__tag__:_container_name_": "orders", "__tag__:_namespace_": "apps" };
@@ -122,6 +122,7 @@ test("a diagnostic discovered in the reporting logstore is checked against the o
       return terms.includes("Rejected settlement") ? ["src/charge.ts:11"] : [];
     } };
   });
+  assert.deepEqual((prepared.relatedLogs[0] as { logCollection: unknown }).logCollection, { queries: 1, sourcesQueried: 1, rowsReturned: 1, rowsCorrelated: 1 });
   assert.equal(opened, 1);
   assert.equal(closed, true);
   assert.deepEqual(prepared.repositoryVersions?.[0]?.diagnosticMatches?.[0]?.locations, ["src/charge.ts:11"]);
@@ -266,4 +267,27 @@ test("diagnostics arriving after the immutable snapshot closes mark both the res
   assert.equal(ans.evidenceIncomplete, true);
   assert.equal(ans.repositoryVersions?.[0]?.errorCode, "REPOSITORY_LATE_DIAGNOSTIC");
   assert.match(JSON.stringify(ans.relatedLogs), /未核对其代码位置/);
+});
+
+test("a symbolic provider subcode locates a diagnostic even when a numeric transport or business code is too broad", async () => {
+  const log = { providerCode: "40004", providerSubCode: "CATALOG.ITEM_ARCHIVED", httpStatus: 200, operation: "catalog.lookup", service: "catalog" };
+  const entry = { eventId: "stored", originProjectId: "entry", sourceId: "entry-source", traceId: "shared", log };
+  const answer = await prepareInvestigation({ ...base, relatedLogs: [entry], errorEvidence: log }, empty, "/missing", undefined, async project => ({
+    ...fixedSnapshot(project),
+    search: async terms => {
+      assert.ok(!terms.includes("40004"));
+      return terms[0] === "CATALOG.ITEM_ARCHIVED" ? ["catalog/lookup.py:32"] : [];
+    },
+  }));
+  assert.deepEqual(answer.repositoryVersions?.[0]?.diagnosticMatches, [{ evidenceId: "stored", locations: ["catalog/lookup.py:32"], externalResult: true }]);
+});
+
+test("module revisions require the exact saved project and host and do not override replacements", () => {
+  const aliases = new Map([["g/cache", "project"], ["cache", "project"]]);
+  const version = "v1.2.4-0.20261201103000-abcdef123456";
+  const pins = (manifest: string) => [...goModulePins(manifest, "git.test", aliases)];
+  assert.equal(pins(`require (\n git.test/g/cache.git ${version} // indirect\n)`)[0]?.[1].revision, "abcdef123456");
+  for (const path of ["other.test/g/cache", "git.test/else/cache", "git.test/cache"]) assert.deepEqual(pins(`require ${path} ${version}`), []);
+  assert.deepEqual(pins(`require git.test/g/cache ${version}\nreplace git.test/g/cache => ../cache`), []);
+  assert.deepEqual(pins("require git.test/g/cache v1.2.3"), []);
 });

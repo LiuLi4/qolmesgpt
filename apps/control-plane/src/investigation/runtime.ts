@@ -23,7 +23,7 @@ export async function readInvestigationProject(api: GitLabApi, projectId: string
   } finally { if (timer) clearTimeout(timer); }
 }
 
-export async function createInvestigationRuntime() {
+export async function createInvestigationRuntime(claimTaskId?: string) {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error("DATABASE_URL is required");
   const schema = new URL(connectionString).searchParams.get("schema") ?? undefined;
@@ -45,7 +45,7 @@ export async function createInvestigationRuntime() {
     if (project.pathWithNamespace !== repo.projectPath) throw new Error("REPOSITORY_IDENTITY_CHANGED");
     return snapshotRepository(root, { projectId: repo.id, projectPath: repo.projectPath, branch: repo.branch, remoteUrl: project.remoteUrl ?? `${project.webUrl}.git`, instanceUrl: link.project.connection.instanceUrl, token, deadline });
   };
-  const store = new PrismaInvestigationStore(prisma);
+  const store = new PrismaInvestigationStore(prisma, claimTaskId);
   async function prepare(job: InvestigationJob, owner: string) {
     if (job.workspaceId) {
       if (!job.triggerSourceId) throw new Error("Workspace investigation source missing");

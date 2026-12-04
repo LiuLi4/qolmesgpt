@@ -35,3 +35,24 @@ export function referencedProjects(text: string, aliases: ReadonlyMap<string, st
   }
   return found;
 }
+
+/** A Go pseudo-version identifies a revision. Other version forms do not establish a commit. */
+export function goModulePins(manifest: string, host: string, aliases: ReadonlyMap<string, string>) {
+  const pins = new Map<string, { revision: string; location: string }>();
+  const lines = manifest.split(/\r?\n/).map(line => line.replace(/\s*\/\/.*$/, "").trim());
+  // Replacements can select local code or even a different module at build time.
+  if (lines.some(line => /^replace\b/.test(line))) return pins;
+  let required = false;
+  for (const [i, line] of lines.entries()) {
+    if (/^require\s*\($/.test(line)) { required = true; continue; }
+    if (line === ")") { required = false; continue; }
+    if (!required && !/^require\s/.test(line)) continue;
+    const [path, version] = line.replace(/^require\s+/, "").split(/\s+/);
+    if (!path?.startsWith(host + "/") || !version) continue;
+    const sha = /^v\d+\.\d+\.\d+-[\w.+-]*\d{14}-([a-f0-9]{12})(?:\+incompatible)?$/.exec(version)?.[1];
+    const repoPath = path.slice(host.length + 1).replace(/\/v(?:[2-9]|[1-9]\d+)$/, "").replace(/\.git$/, "");
+    const project = repoPath.includes("/") && aliases.get(repoPath);
+    if (sha && project && pins.size < 30) pins.set(project, { revision: sha, location: `go.mod:${i + 1}` });
+  }
+  return pins;
+}

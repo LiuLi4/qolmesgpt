@@ -19,6 +19,10 @@ test("Holmes client requests bounded structured investigation output", async () 
   assert.equal((request?.headers as Record<string, string>)["x-api-key"], "api-key");
   assert.match(String(request?.body), /database timeout/);
   assert.match(String(request?.body), /response_format/);
+  const payload = JSON.parse(String(request?.body));
+  assert.match(payload.additional_system_prompt, /SLS requests.*collector/);
+  assert.equal(payload.behavior_controls.general_instructions, false);
+  assert.doesNotMatch(payload.additional_system_prompt, /database timeout/);
 });
 
 test("investigation worker retries transient Holmes failures and finally marks failure", async () => {
@@ -153,6 +157,8 @@ test("root attribution requires a high-confidence diagnostic and a matching loca
     const result = await client.investigate(input);
     assert.deepEqual(result.rootRepository, location === "client.ts:23" ? { projectId: "downstream", evidenceId: "failure", location } : null);
     assert.deepEqual(result.affectedProjectIds, ["downstream"]);
+    const external = await client.investigate({ ...input, repositoryVersions: [{ ...version, diagnosticMatches: [{ ...version.diagnosticMatches[0]!, externalResult: true }] }] });
+    assert.equal(external.rootRepository, null);
   }
 });
 
@@ -183,4 +189,16 @@ test("workspace identification parks an unresolved trigger before calling Holmes
     return null;
   });
   assert.equal(parked, true);
+});
+
+test("oversized source entries do not truncate a subsequent complete diagnostic fact", async () => {
+  const client = new HttpHolmesClient("https://holmes.example.test", undefined, async (_url, init) => {
+    const { ask } = JSON.parse(String(init?.body));
+    assert.match(ask, /1 entries omitted/);
+    assert.match(ask, /bounded branch fact/);
+    return new Response(JSON.stringify({ analysis: { summary: "s", rootCause: "r", proposedFix: "p", codeContext: [], confidence: "low" } }));
+  });
+  const result = await client.investigate({ ...job, codeEvidence: ["x".repeat(40_000), "bounded branch fact"] });
+  assert.deepEqual(result.evidence?.codeEvidence, ["bounded branch fact"]);
+  assert.equal(result.evidence?.codeEvidenceIncomplete, true);
 });
