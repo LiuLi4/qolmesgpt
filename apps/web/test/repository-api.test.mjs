@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {once} from 'node:events';
+import {randomUUID} from 'node:crypto';
 import {isolatedDatabase} from '../../control-plane/test/database-fixture.ts';
 
 test('workspace HTTP API forwards pagination, persists configuration, and rejects malformed or unauthorized saves', {skip:!process.env.DATABASE_URL}, async(t)=>{
@@ -40,8 +41,8 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
  const otherWorkspace=await db.prisma.groupWorkspace.create({data:{groupId:otherGroup.id,relativePath:'other',status:'READY'}});
  await db.prisma.workspaceRepository.create({data:{workspaceId:otherWorkspace.id,projectId:repo.id,investigationBranch:'main'}});
 
- async function state(id) {
-   const response=await fetch(base+'/api/state?workspaceId='+id);
+ async function state(id, filter = '') {
+   const response=await fetch(base+'/api/state?workspaceId='+id+'&taskFilter='+filter);
    assert.equal(response.status,200);
    return response.json();
  }
@@ -76,6 +77,22 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
  assert.equal(tasks.find(item=>item.id===pending.id).statusLabel,'待识别');
  assert.deepEqual((await state(otherWorkspace.id)).tasks,[]);
  assert.equal((await fetch(base+'/api/sls/verify',{method:'POST'})).status,404);
+
+ // A completed task can predate the entire unfiltered page.
+ const verified = await createTask('old-verified',repo.id,'VERIFIED');
+ const closed = await createTask('old-closed',repo.id,'CLOSED');
+ await db.prisma.investigationTask.update({where:{id:verified.id},data:{lastSeenAt:new Date(1000)}});
+ await db.prisma.investigationTask.update({where:{id:closed.id},data:{lastSeenAt:new Date(2000)}});
+ await createTask('failed',repo.id,'FAILED');
+ const events = Array.from({length:100},(_,i)=>({id:randomUUID(),dataSourceConnectionId:source.id,
+   sourcePositionKey:'new-'+i,sourceTimestamp:now,logEvidenceJson:{},fingerprint:'new-'+i}));
+ await db.prisma.errorEvent.createMany({data:events});
+ await db.prisma.investigationTask.createMany({data:events.map(event=>({errorEventId:event.id,workspaceId:workspace.id}))});
+ const filtered = await state(workspace.id,'completed');
+ assert.equal(filtered.tasks.length,100);
+ assert.ok(filtered.tasks.every(t=>t.id!==closed.id && t.id!==verified.id));
+ assert.deepEqual(filtered.completedTasks.map(t=>t.id),[closed.id,verified.id]);
+ assert.deepEqual((await state(otherWorkspace.id,'completed')).completedTasks,[]);
 
  await runtime.prisma.groupWorkspace.update({where:{id:workspace.id},data:{automationEnabled:true}});
  const {PrismaSlsDetectionStore} = await import('@qolmesgpt/control-plane');

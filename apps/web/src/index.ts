@@ -90,7 +90,43 @@ function identificationReason(task: { status: string; investigationResultJson: u
   return task.status === "PENDING_IDENTIFICATION" && typeof result?.identificationReason === "string" ? result.identificationReason : null;
 }
 
-async function statePayload(workspaceId?: string) {
+async function listTasks(runtime: Awaited<ReturnType<typeof getWebRuntime>>, workspaceId?: string, completed = false) {
+  const tasks = await runtime.prisma.investigationTask.findMany({
+    where: { mergedIntoTaskId: null, ...(completed ? { status: { in: ["VERIFIED", "CLOSED"] } } : {}), ...(workspaceId ? { workspaceId } : {}), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
+    orderBy: [{ lastSeenAt: "desc" }, { id: "desc" }],
+    take: 100,
+    include: { project: { select: { id: true, pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { id: true, pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, approvedAt: true }, take: 1 } },
+  });
+  return tasks.map((task) => {
+    const approval = task.approvals[0];
+    return {
+      id: task.id,
+      workspaceId: task.workspaceId,
+      occurrenceCount: task.occurrenceCount, requestCount: task.requestCount,
+      firstSeenAt: task.firstSeenAt, lastSeenAt: task.lastSeenAt,
+      investigation: task.investigationResultJson,
+      ...taskOrigin(task.errorEvent),
+      identificationReason: identificationReason(task),
+      detectedAt: task.errorEvent.sourceTimestamp.toISOString(),
+      logEvidence: task.errorEvent.logEvidenceJson,
+      projectId: task.projectId,
+      project: task.project?.pathWithNamespace ?? task.workspace?.group.fullPath ?? "Group Workspace",
+      repositories: task.repositories.map(({ project }) => project.pathWithNamespace),
+      title: (() => {
+        const log = (task.errorEvent.logEvidenceJson ?? {}) as Record<string, unknown>;
+        const content = typeof log.content === "object" && log.content ? log.content as Record<string, unknown> : {};
+        return String(log.msg ?? log.message ?? content.msg ?? content.message ?? "日志错误，需要调查").slice(0, 300);
+      })(),
+      status: task.status,
+      statusLabel: statusLabel(task.status, approval?.decision === "APPROVED"),
+      approved: approval?.decision === "APPROVED",
+      updatedAt: task.updatedAt.toISOString(),
+      file: "由 HolmesGPT 调查结果提供",
+    };
+  });
+}
+
+async function statePayload(workspaceId?: string, includeCompleted = false) {
   const runtime = await getWebRuntime();
   const projects = await runtime.prisma.project.findMany({
     where: { createdByUserId: runtime.userId },
@@ -102,12 +138,10 @@ async function statePayload(workspaceId?: string) {
     include: { group: true, repositories: { where: { active: true }, include: { project: { include: { workspace: true } } } }, dataSources: { where: { type: "ALIYUN_SLS", streamKey: { not: null } }, include: { consumerState: true } } },
     orderBy: { updatedAt: "desc" },
   });
-  const tasks = await runtime.prisma.investigationTask.findMany({
-    where: { mergedIntoTaskId: null, ...(workspaceId ? { workspaceId } : {}), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
-    orderBy: { lastSeenAt: "desc" },
-    take: 100,
-    include: { project: { select: { id: true, pathWithNamespace: true } }, workspace: { select: { group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { id: true, pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, approvedAt: true }, take: 1 } },
-  });
+  const [tasks, completedTasks] = await Promise.all([
+    listTasks(runtime, workspaceId),
+    includeCompleted && workspaceId ? listTasks(runtime, workspaceId, true) : undefined,
+  ]);
   const sources = groupWorkspaces.filter(workspace => !workspaceId || workspace.id === workspaceId).flatMap(workspace => workspace.dataSources.map(source => {
     const config = source.configJson as Record<string, unknown>;
     const summary = source.consumerState?.checkpointSummary as Record<string, unknown> | null;
@@ -153,33 +187,8 @@ async function statePayload(workspaceId?: string) {
       dataSources: workspace.dataSources.map((source) => ({ id: source.id, type: source.type, status: source.status, consumerStatus: source.consumerState?.status ?? "STOPPED" })),
     })),
     sources,
-    tasks: tasks.map((task) => {
-      const approval = task.approvals[0];
-      return {
-        id: task.id,
-        workspaceId: task.workspaceId,
-        occurrenceCount: task.occurrenceCount, requestCount: task.requestCount,
-        firstSeenAt: task.firstSeenAt, lastSeenAt: task.lastSeenAt,
-        investigation: task.investigationResultJson,
-        ...taskOrigin(task.errorEvent),
-        identificationReason: identificationReason(task),
-        detectedAt: task.errorEvent.sourceTimestamp.toISOString(),
-        logEvidence: task.errorEvent.logEvidenceJson,
-        projectId: task.projectId,
-        project: task.project?.pathWithNamespace ?? task.workspace?.group.fullPath ?? "Group Workspace",
-        repositories: task.repositories.map(({ project }) => project.pathWithNamespace),
-        title: (() => {
-          const log = (task.errorEvent.logEvidenceJson ?? {}) as Record<string, unknown>;
-          const content = typeof log.content === "object" && log.content ? log.content as Record<string, unknown> : {};
-          return String(log.msg ?? log.message ?? content.msg ?? content.message ?? "日志错误，需要调查").slice(0, 300);
-        })(),
-        status: task.status,
-        statusLabel: statusLabel(task.status, approval?.decision === "APPROVED"),
-        approved: approval?.decision === "APPROVED",
-        updatedAt: task.updatedAt.toISOString(),
-        file: "由 HolmesGPT 调查结果提供",
-      };
-    }),
+    tasks,
+    ...(completedTasks ? { completedTasks } : {}),
     errorCount,
     real: true,
   };
@@ -238,7 +247,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
   try {
     if (req.method === "GET" && url.pathname === "/api/state") {
       res.setHeader("X-Preview-Version", previewVersion);
-      sendJson(res, 200, await statePayload(url.searchParams.get("workspaceId") || undefined));
+      sendJson(res, 200, await statePayload(url.searchParams.get("workspaceId") || undefined, url.searchParams.get("taskFilter") === "completed"));
       return;
     }
     if (await handleWorkspaceLogSources(req, res, url, readBody, sendJson)) return;

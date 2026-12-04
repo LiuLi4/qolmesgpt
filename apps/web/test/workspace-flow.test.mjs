@@ -82,7 +82,14 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
     setTimeout() {}, setInterval(callback) { intervals.push(callback); },
     localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     fetch: async (url, options) => {
-      if (url.startsWith("/api/state")) { stateCalls++; return response(state); }
+      if (url.startsWith("/api/state")) {
+        stateCalls++;
+        const params = new URLSearchParams(url.split("?")[1]);
+        if (params.get("taskFilter") === "completed") {
+          return response({ ...state, completedTasks: state.tasks.filter(t => t.workspaceId === params.get("workspaceId") && ["CLOSED","VERIFIED"].includes(t.status)) });
+        }
+        return response(state);
+      }
       if (url === "/api/gitlab/connections") return response({ connections: [{ id: "connection", status: "ACTIVE", instanceUrl: "http://git.example" }] });
       if (url.includes("/groups")) return response({ items: [{ id: "group", fullPath: "acme/platform", role: "MAINTAINER" }] });
       if (/^\/api\/workspaces\/[^/]+\/automation$/.test(url)) {
@@ -252,6 +259,29 @@ test("workspace switching scopes task cards, the open filter works, and polling 
   assert.ok(ui.stateCalls >= 3);
   assert.doesNotMatch(page, /data-view="tasks"/);
   assert.doesNotMatch(page, /id="workspace-list"/);
+});
+
+test("completed filter stays selected through polling, respects Workspace and returns to all tasks", async () => {
+  const statuses = ["VERIFIED","CLOSED","FAILED","AWAITING_APPROVAL","INVESTIGATION_PENDING"];
+  const tasks = statuses.map(status => ({ id:status, workspaceId:"first", title:status, status }));
+  const ui = await openPage([workspace("first"),workspace("other")], [], tasks);
+  const el = id => ui.elements.get(id);
+  el("filter-completed").click();
+  await setImmediate();
+  assert.equal(el("filter-completed")["aria-pressed"],"true");
+  assert.equal(el("filter-open")["aria-pressed"],"false");
+  assert.deepEqual(ui.taskCards.map(card => card.dataset.task),["VERIFIED","CLOSED"]);
+  ui.update({tasks:tasks.filter(t=>t.status !== "CLOSED")});
+  await ui.tick();
+  assert.deepEqual(ui.taskCards.map(card => card.dataset.task),["VERIFIED"]);
+  el("active-workspace").change("other");
+  await setImmediate();
+  assert.match(el("task-list").innerHTML,/当前没有已完成的调查任务/);
+  el("active-workspace").change("first");
+  el("filter-all").click();
+  await setImmediate();
+  assert.equal(el("filter-completed")["aria-pressed"],"false");
+  assert.equal(ui.taskCards.length,4);
 });
 
 test("task detail stays closed after polling and can be reopened without dialog click or keyboard handlers", async () => {
