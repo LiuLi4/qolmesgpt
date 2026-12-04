@@ -11,6 +11,8 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
  const connection=await runtime.prisma.gitLabConnection.create({data:{userId:runtime.userId,instanceUrl:'http://git.example',authType:'PAT',accessTokenCiphertext:'fixture',credentialKeyVersion:'v1'}});
  const group=await runtime.prisma.gitLabGroup.create({data:{connectionId:connection.id,externalGroupId:'g',fullPath:'group'}});
  const workspace=await runtime.prisma.groupWorkspace.create({data:{groupId:group.id,relativePath:'w',status:'READY',automationEnabled:false}});
+ runtime.gitlab.getAccessToken=async()=>"fixture";
+ runtime.checkout={prepare:async({branch})=>({branch,headSha:"a".repeat(40),status:"READY"})};
  let groupPage=0,catalogPage=0,branchPage=0;
  runtime.gitlab.listGroups=async(_u,_c,page)=>{groupPage=page;return {items:[],nextPage:null,nextCursor:null}};
  runtime.gitlab.getGroup=async()=>({id:'g',fullPath:'group',name:'group',role:'DEVELOPER',roleCheckedAt:null});
@@ -47,6 +49,8 @@ test('workspace HTTP API forwards pagination, persists configuration, and reject
    return response.json();
  }
  const firstState=await state(workspace.id);
+ assert.equal(firstState.workspaces.find(w=>w.id===workspace.id).repositories[0].status,"READY");
+ assert.equal(firstState.workspaces.find(w=>w.id===otherWorkspace.id).repositories[0].checkoutPath,null);
  assert.deepEqual(firstState.sources.map(item=>item.id),[source.id]);
  assert.deepEqual((await state(otherWorkspace.id)).sources,[]);
  assert.equal(firstState.sources[0].credentialsCiphertext,undefined);

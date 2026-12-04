@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { devNull } from "node:os";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -38,13 +38,23 @@ export class GitRepositoryCheckout implements RepositoryCheckout {
     if (!["http:", "https:"].includes(remote.protocol) || remote.username || remote.password || remote.search || remote.hash) throw new Error("Invalid GitLab repository URL");
     // Service checkouts use their configured transport, not a developer's global URL rewrites.
     const env = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_TERMINAL_PROMPT: "0" };
-    const exists = await lstat(path).catch(() => null);
+    const exists = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; return null; });
     if (!exists) {
-      await exec("git", ["clone", "--depth", "1", "--branch", input.branch, "--single-branch", input.remoteUrl, path], {
-        timeout: 120_000,
-        maxBuffer: 1024 * 1024,
-        env: { ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${remote.origin}/.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`oauth2:${input.token}`).toString("base64")}` },
-      });
+      const staging = await mkdtemp(resolve(dirname(path), ".clone-"));
+      try {
+        await exec("git", ["clone", "--depth", "1", "--branch", input.branch, "--single-branch", input.remoteUrl, staging], {
+          timeout: 120_000,
+          maxBuffer: 1024 * 1024,
+          env: { ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${remote.origin}/.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`oauth2:${input.token}`).toString("base64")}` },
+        });
+        try {
+          await rename(staging, path);
+        } catch (error) {
+          if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        }
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
     }
     const run = async (args: string[]) => (await exec("git", args, { cwd: path, env, timeout: 30_000, maxBuffer: 1024 * 1024 })).stdout.trim();
     const actual = await run(["config", "--get", "remote.origin.url"]);
@@ -122,8 +132,8 @@ export class GroupWorkspaceService {
             create: { connectionId: workspace.group.connectionId, groupId: namespace.id, externalProjectId: repository.id, pathWithNamespace: repository.pathWithNamespace, defaultBranch: repository.defaultBranch, createdByUserId: userId },
             update: { groupId: namespace.id, pathWithNamespace: repository.pathWithNamespace, defaultBranch: repository.defaultBranch },
           });
-          await tx.workspaceRepository.upsert({ where: { workspaceId_projectId: { workspaceId, projectId: project.id } }, create: { workspaceId, projectId: project.id, investigationBranch: repository.defaultBranch, repositoryGroupId: repositoryNode?.id }, update: { active: true } });
-          members.push({ id: project.id, remoteUrl, branch: repository.defaultBranch });
+          const membership = await tx.workspaceRepository.upsert({ where: { workspaceId_projectId: { workspaceId, projectId: project.id } }, create: { workspaceId, projectId: project.id, investigationBranch: repository.defaultBranch, repositoryGroupId: repositoryNode?.id }, update: { active: true } });
+          members.push({ id: project.id, remoteUrl, branch: membership.investigationBranch });
         }
         await tx.workspaceRepository.updateMany({ where: { workspaceId, projectId: { notIn: members.map((member) => member.id) } }, data: { active: false } });
         return members;
@@ -131,24 +141,36 @@ export class GroupWorkspaceService {
       for (const member of members) {
         const renewed = await this.prisma.groupWorkspace.updateMany({ where: { id: workspaceId, syncOwner: owner, syncExpiresAt: { gt: new Date() } }, data: { syncExpiresAt: new Date(Date.now() + 300_000) } });
         if (!renewed.count) throw new Error("Workspace synchronization lease lost");
+        const relativePath = `${workspace.relativePath}/repositories/${member.id}`;
         const checkout = await this.prisma.projectWorkspace.upsert({
-          where: { projectId: member.id }, create: { projectId: member.id, relativePath: `${workspace.relativePath}/repositories/${member.id}`, branch: member.branch }, update: {},
+          where: { projectId: member.id }, create: { projectId: member.id, relativePath, branch: member.branch }, update: {},
         });
-        const locked = await this.prisma.projectWorkspace.updateMany({
-          where: { id: checkout.id, OR: [{ lockOwner: null }, { lockExpiresAt: { lt: new Date() } }] },
-          data: { lockOwner: owner, lockExpiresAt: new Date(Date.now() + 300_000), fencingToken: { increment: 1 } },
-        });
-        if (!locked.count) { failures++; continue; }
+        const memberScope = { workspaceId, projectId: member.id, active: true, investigationBranch: member.branch, workspace: { syncOwner: owner } };
+        const ownsLegacyCheckout = checkout.relativePath === relativePath;
+        if (ownsLegacyCheckout) {
+          const locked = await this.prisma.projectWorkspace.updateMany({
+            where: { id: checkout.id, OR: [{ lockOwner: null }, { lockExpiresAt: { lt: new Date() } }] },
+            data: { lockOwner: owner, lockExpiresAt: new Date(Date.now() + 300_000), fencingToken: { increment: 1 } },
+          });
+          if (!locked.count) {
+            failures++;
+            await this.prisma.workspaceRepository.updateMany({ where: memberScope, data: { checkoutStatus: "OCCUPIED" } });
+            continue;
+          }
+        }
         try {
-          const result = await this.checkout.prepare({ relativePath: checkout.relativePath, remoteUrl: member.remoteUrl, branch: member.branch, token });
+          const result = await this.checkout.prepare({ relativePath, remoteUrl: member.remoteUrl, branch: member.branch, token });
+          if (result.branch !== member.branch) throw new Error("Checkout branch differs from the configured branch");
+          await this.prisma.workspaceRepository.updateMany({ where: memberScope, data: { checkoutPath: relativePath, checkoutStatus: result.status, checkoutHeadSha: result.headSha } });
           if (result.status !== "READY") failures++;
-          await this.prisma.projectWorkspace.updateMany({ where: { id: checkout.id, lockOwner: owner }, data: { ...result, errorMessage: result.status === "DIRTY" ? "Repository contains uncommitted changes" : null } });
+          if (ownsLegacyCheckout) await this.prisma.projectWorkspace.updateMany({ where: { id: checkout.id, lockOwner: owner }, data: { ...result, errorMessage: result.status === "DIRTY" ? "Repository contains uncommitted changes" : null } });
         } catch (error) {
           failures++;
           const safe = String(error instanceof Error ? error.message : "Repository checkout failed").replaceAll(token, "[REDACTED]").slice(0, 600);
-          await this.prisma.projectWorkspace.updateMany({ where: { id: checkout.id, lockOwner: owner }, data: { status: "FAILED", errorMessage: safe } });
+          await this.prisma.workspaceRepository.updateMany({ where: memberScope, data: { checkoutStatus: "FAILED", checkoutHeadSha: null } });
+          if (ownsLegacyCheckout) await this.prisma.projectWorkspace.updateMany({ where: { id: checkout.id, lockOwner: owner }, data: { status: "FAILED", errorMessage: safe } });
         } finally {
-          await this.prisma.projectWorkspace.updateMany({ where: { id: checkout.id, lockOwner: owner }, data: { lockOwner: null, lockExpiresAt: null } });
+          if (ownsLegacyCheckout) await this.prisma.projectWorkspace.updateMany({ where: { id: checkout.id, lockOwner: owner }, data: { lockOwner: null, lockExpiresAt: null } });
         }
       }
       await this.prisma.groupWorkspace.updateMany({ where: { id: workspaceId, syncOwner: owner }, data: { status: failures ? "FAILED" : "READY", lastSyncedAt: new Date(), errorMessage: failures ? `${failures} repository checkouts require attention` : null } });

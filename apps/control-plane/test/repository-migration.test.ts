@@ -17,7 +17,7 @@ test("repository migration backfills owning Group nodes and default branches wit
   await p.$executeRaw`INSERT INTO "WorkspaceRepository" ("workspaceId","projectId",active) VALUES (${wId}::uuid,${projectId}::uuid,true)`;
   const sql=await readFile(new URL("../prisma/migrations/0009_workspace_repository_groups/migration.sql",import.meta.url),"utf8");
   for(const statement of sql.split(";").map(s=>s.trim()).filter(Boolean))await p.$executeRawUnsafe(statement);
-  const link=await p.workspaceRepository.findUniqueOrThrow({where:{workspaceId_projectId:{workspaceId:wId,projectId}},include:{repositoryGroup:true}});
+  const link=await p.workspaceRepository.findUniqueOrThrow({where:{workspaceId_projectId:{workspaceId:wId,projectId}},select:{investigationBranch:true,repositoryGroup:true}});
   assert.equal(link.investigationBranch,"dev");assert.equal(link.repositoryGroup?.externalGroupId,"root");assert.equal(link.repositoryGroup?.workspaceId,wId);
   assert.equal((await p.groupWorkspace.findUniqueOrThrow({where:{id:wId}})).automationEnabled,false);
   assert.equal(await p.errorEvent.count(),0);

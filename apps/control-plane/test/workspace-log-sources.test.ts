@@ -146,7 +146,7 @@ test("shared stream migration keeps configured consumers and evidence and fences
     const group = await p.gitLabGroup.create({ data: { connectionId: connection.id, externalGroupId: "1", fullPath: "root" } });
     const workspace = await p.groupWorkspace.create({ data: { groupId: group.id, relativePath: "root", status: "READY", automationEnabled: false } });
     const repo = await p.project.create({ data: { connectionId: connection.id, groupId: group.id, externalProjectId: "p", pathWithNamespace: "root/p", defaultBranch: "main", createdByUserId: user.id } });
-    await p.workspaceRepository.create({ data: { workspaceId: workspace.id, projectId: repo.id } });
+    await p.workspaceRepository.create({ data: { workspaceId: workspace.id, projectId: repo.id }, select: { projectId: true } });
     const start = new Date("2025-01-01T00:00:00Z");
     const leaseExpiry = new Date("2090-01-01T00:00:00Z");
     const create = async (logstore: string, status: "PAUSED" | "ENABLED" | "FAILED", checkpoint: string) => {

@@ -425,6 +425,9 @@ model WorkspaceRepositoryGroup {
 }
 
 model WorkspaceRepository {
+  checkoutPath String?
+  checkoutStatus WorkspaceStatus?
+  checkoutHeadSha String?
   workloadMappings WorkloadRepositoryMap[]
   investigationBranch String @default("main")
   repositoryGroupId String? @db.Uuid

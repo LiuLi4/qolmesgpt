@@ -135,7 +135,7 @@ async function statePayload(workspaceId?: string, includeCompleted = false) {
   });
   const groupWorkspaces = await runtime.prisma.groupWorkspace.findMany({
     where: { group: { connection: { userId: runtime.userId } } },
-    include: { group: true, repositories: { where: { active: true }, include: { project: { include: { workspace: true } } } }, dataSources: { where: { type: "ALIYUN_SLS", streamKey: { not: null } }, include: { consumerState: true } } },
+    include: { group: true, repositories: { where: { active: true }, include: { project: true } }, dataSources: { where: { type: "ALIYUN_SLS", streamKey: { not: null } }, include: { consumerState: true } } },
     orderBy: { updatedAt: "desc" },
   });
   const [tasks, completedTasks] = await Promise.all([
@@ -190,7 +190,11 @@ async function statePayload(workspaceId?: string, includeCompleted = false) {
       status: workspace.status,
       relativePath: workspace.relativePath,
       errorMessage: workspace.errorMessage,
-      repositories: workspace.repositories.map(({ project }) => ({ id: project.id, pathWithNamespace: project.pathWithNamespace, status: project.workspace?.status ?? "INITIALIZING", errorMessage: project.workspace?.errorMessage ?? null })),
+      repositories: workspace.repositories.map(({ project, investigationBranch, checkoutPath, checkoutStatus, checkoutHeadSha }) => ({
+        id: project.id, pathWithNamespace: project.pathWithNamespace, branch: investigationBranch,
+        checkoutPath, headSha: checkoutHeadSha, status: checkoutStatus ?? "INITIALIZING",
+        errorMessage: checkoutStatus === "FAILED" ? "仓库代码检出失败" : null,
+      })),
       dataSources: workspace.dataSources.map((source) => ({ id: source.id, type: source.type, status: source.status, consumerStatus: source.consumerState?.status ?? "STOPPED" })),
     })),
     sources,
@@ -261,7 +265,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
     const repositoryPath = url.pathname.match(/^\/api\/workspaces\/([^/]+)\/(repository-groups|repository-catalog|repository-branches)$/);
     if (repositoryPath) {
       const runtime = await getWebRuntime();
-      const service = new WorkspaceRepositoryService(runtime.prisma, runtime.gitlab);
+      const service = new WorkspaceRepositoryService(runtime.prisma, runtime.gitlab, runtime.checkout);
       const id = decodeURIComponent(repositoryPath[1]!);
       if (req.method === "GET" && repositoryPath[2] === "repository-groups") { sendJson(res, 200, await service.get(runtime.userId, id)); return; }
       if (req.method === "PUT" && repositoryPath[2] === "repository-groups") {

@@ -72,7 +72,10 @@ test("HTTP clone ignores global SSH rewrites and authenticates with the configur
   process.env.GIT_CONFIG_GLOBAL = globalConfig;
   t.after(() => { if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previous; });
   const checkout = new GitRepositoryCheckout(root);
-  assert.equal((await checkout.prepare({ relativePath: "checkout", remoteUrl, branch: "main", token: "fixture-token" })).status, "READY");
+  const input = { relativePath: "checkout", remoteUrl, branch: "main", token: "fixture-token" };
+  const [first, second] = await Promise.all([checkout.prepare(input), checkout.prepare(input)]);
+  assert.equal(first.status, "READY");
+  assert.deepEqual(second, first);
   assert.ok(received.length >= 2);
   assert.ok(received.every((header) => header === authorization));
   assert.equal((await checkout.prepare({ relativePath: "checkout", remoteUrl, branch: "main", token: "fixture-token" })).status, "READY");

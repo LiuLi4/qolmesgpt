@@ -1,16 +1,18 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import type { GitLabGroupSummary, GitLabProjectSummary } from "../integrations/gitlab/types.js";
 import type { GitLabService } from "../integrations/gitlab/service.js";
 
-type GitLab = Pick<GitLabService, "getGroup" | "listProjects" | "listWorkspaceProjects" | "getBranch" | "listBranches">;
+import type { RepositoryCheckout } from "./group.js";
+
+type GitLab = Pick<GitLabService, "getAccessToken" | "getGroup" | "listProjects" | "listWorkspaceProjects" | "getBranch" | "listBranches">;
 export interface RepositoryNodeInput { id?: string; externalGroupId: string; x: number; y: number; repositories: { externalProjectId: string; branch: string }[] }
 export function validBranch(branch: string): boolean {
   return branch.length > 0 && branch.length <= 200 && !branch.startsWith("-") && !branch.startsWith("/") && !branch.endsWith("/") && !branch.endsWith(".") && !branch.includes("..") && !branch.includes("@{") && !branch.includes("//") && branch !== "@" && !/[\x00-\x20\x7f~^:?*\[\\]/.test(branch) && branch.split("/").every((p) => !p.startsWith(".") && !p.endsWith(".lock"));
 }
 
 export class WorkspaceRepositoryService {
-  constructor(private readonly prisma: PrismaClient, private readonly gitlab: GitLab) {}
+  constructor(private readonly prisma: PrismaClient, private readonly gitlab: GitLab, private readonly checkout: RepositoryCheckout) {}
 
   async scope(userId: string, workspaceId: string) {
     const workspace = await this.prisma.groupWorkspace.findFirst({ where: { id: workspaceId, group: { connection: { userId, status: "ACTIVE" } } }, include: { group: { include: { connection: { select: { instanceUrl: true } } } } } });
@@ -66,6 +68,25 @@ export class WorkspaceRepositoryService {
       }
       validated.push({ node, group, selected });
     }
+    const checkouts = new Map<string, { checkoutPath: string; checkoutStatus: "READY" | "DIRTY"; checkoutHeadSha: string }>();
+    const previous = await this.prisma.workspaceRepository.findMany({
+      where: { workspaceId }, include: { project: { select: { externalProjectId: true } } },
+    });
+    const byProject = new Map(previous.map(member => [member.project.externalProjectId, member]));
+    const token = projects.size ? await this.gitlab.getAccessToken(userId, w.group.connectionId) : "";
+    for (const { selected } of validated) {
+      for (const { project, branch } of selected) {
+        const member = byProject.get(project.id);
+        // Separate branches on disk so changing the investigation branch preserves local edits.
+        const key = createHash("sha256").update(JSON.stringify([project.id, branch])).digest("hex");
+        const checkoutPath = member?.investigationBranch === branch && member.checkoutPath
+          ? member.checkoutPath : `${w.relativePath}/repositories/${key}`;
+        const result = await this.checkout.prepare({ relativePath: checkoutPath, remoteUrl: project.remoteUrl ?? `${project.webUrl}.git`, branch, token })
+          .catch(() => { throw new Error(`无法检出 ${project.pathWithNamespace} 的 ${branch} 分支，请检查 GitLab 读取权限与本地代码目录。`); });
+        if (result.branch !== branch) throw new Error(`${project.pathWithNamespace} 的本地分支为 ${result.branch}，请检查本地代码目录。`);
+        checkouts.set(project.id, { checkoutPath, checkoutStatus: result.status, checkoutHeadSha: result.headSha });
+      }
+    }
     await this.prisma.$transaction(async (tx) => {
       const claimed = await tx.groupWorkspace.updateMany({ where: { id: workspaceId, repositoryConfigVersion: input.expectedVersion, OR: [{ syncOwner: null }, { syncExpiresAt: { lt: new Date() } }], group: { connection: { userId, status: "ACTIVE" } } }, data: { repositoryConfigVersion: { increment: 1 }, repositoryConfigManaged: true, syncOwner: null, syncExpiresAt: null, status: "READY", errorMessage: null } });
       if (!claimed.count) throw new Error("Workspace configuration changed; reload before saving");
@@ -77,7 +98,12 @@ export class WorkspaceRepositoryService {
         for (const { project: item, branch } of selected) {
           const namespace = await tx.gitLabGroup.upsert({ where: { connectionId_externalGroupId: { connectionId: w.group.connectionId, externalGroupId: item.groupId } }, create: { connectionId: w.group.connectionId, externalGroupId: item.groupId, fullPath: item.namespacePath ?? item.pathWithNamespace.split("/").slice(0,-1).join("/") }, update: {} });
           const project = await tx.project.upsert({ where: { connectionId_externalProjectId: { connectionId: w.group.connectionId, externalProjectId: item.id } }, create: { connectionId: w.group.connectionId, groupId: namespace.id, externalProjectId: item.id, pathWithNamespace: item.pathWithNamespace, defaultBranch: item.defaultBranch, createdByUserId: userId }, update: { groupId: namespace.id, pathWithNamespace: item.pathWithNamespace, defaultBranch: item.defaultBranch } });
-          await tx.workspaceRepository.upsert({ where: { workspaceId_projectId: { workspaceId, projectId: project.id } }, create: { workspaceId, projectId: project.id, repositoryGroupId: saved.id, investigationBranch: branch }, update: { active: true, repositoryGroupId: saved.id, investigationBranch: branch } });
+          const selection = { repositoryGroupId: saved.id, investigationBranch: branch, ...checkouts.get(item.id)! };
+          await tx.workspaceRepository.upsert({
+            where: { workspaceId_projectId: { workspaceId, projectId: project.id } },
+            create: { workspaceId, projectId: project.id, ...selection },
+            update: { active: true, ...selection },
+          });
         }
       }
       await tx.workspaceRepositoryGroup.deleteMany({ where: { workspaceId, id: { notIn: ids } } });

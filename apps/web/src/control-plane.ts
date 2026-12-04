@@ -3,6 +3,7 @@ import {
   WorkspaceLogSources,
   FetchGitLabOAuthClient,
   GitLabService,
+  GitRepositoryCheckout,
   GroupWorkspaceService,
   PrismaApprovalStore,
   PrismaClient,
@@ -21,6 +22,7 @@ export interface WebRuntime {
   readonly workspaceSources: WorkspaceLogSources;
   readonly detection: PrismaSlsDetectionStore;
   readonly gitlab: GitLabService;
+  readonly checkout: GitRepositoryCheckout;
   readonly workspaces: GroupWorkspaceService;
   readonly approvals: ApprovalRoutes;
   readonly close: () => Promise<void>;
@@ -59,9 +61,11 @@ async function createRuntime(): Promise<WebRuntime> {
     cipher,
     keyVersion,
   });
-  const workspaces = new GroupWorkspaceService(prisma, gitlab, process.env.QOLMESGPT_WORKSPACE_ROOT ?? join(process.cwd(), ".qolmesgpt-workspaces"));
+  const root = process.env.QOLMESGPT_WORKSPACE_ROOT ?? join(process.cwd(), ".qolmesgpt-workspaces");
+  const checkout = new GitRepositoryCheckout(root);
+  const workspaces = new GroupWorkspaceService(prisma, gitlab, root, checkout);
   const approvals = new ApprovalRoutes(new PrismaApprovalStore(prisma), gitlab);
-  return { prisma, userId: user.id, workspaceSources: new WorkspaceLogSources(prisma, cipher, keyVersion), detection: new PrismaSlsDetectionStore(prisma, keys), gitlab, workspaces, approvals, close: () => prisma.$disconnect() };
+  return { prisma, userId: user.id, workspaceSources: new WorkspaceLogSources(prisma, cipher, keyVersion), detection: new PrismaSlsDetectionStore(prisma, keys), gitlab, checkout, workspaces, approvals, close: () => prisma.$disconnect() };
 }
 
 export async function getWebRuntime(): Promise<WebRuntime> {
