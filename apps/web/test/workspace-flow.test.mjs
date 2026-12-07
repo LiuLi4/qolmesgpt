@@ -10,7 +10,7 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
   const storage = new Map();
   let stateCalls = 0;
   const elements = new Map();
-  let taskCards = [];
+  let taskRows = [];
   const sourceElements = new Map();
   const sourceRequests = [];
   const connections = new Map();
@@ -46,7 +46,7 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
             }));
           }
         }
-        if (id === "task-list") taskCards = [...value.matchAll(/<article[^>]*data-task="([^"]+)"/g)].map(([, task]) => element(`card-${task}`, { task }));
+        if (id === "task-list") taskRows = [...value.matchAll(/<button[^>]*data-task="([^"]+)"/g)].map(([, task]) => element(`row-${task}`, { task }));
         if (id === "workspace-choices") workspaceChoices = [...value.matchAll(/<button class="workspace-choice" data-workspace-choice="([^"]+)" aria-current="([^"]+)">/g)].map(([, workspaceId, selected]) => element(`workspace-choice-${workspaceId}`, { workspaceChoice: workspaceId, selected }));
       },
     };
@@ -66,13 +66,13 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
     querySelectorAll(selector) {
       if (selector === ".nav button") return nav;
       if (selector === ".view") return nav.map((item) => elements.get(item.dataset.view)).filter(Boolean);
-      if (selector === "#task-list [data-task]") return taskCards;
+      if (selector === "#task-list [data-task]") return taskRows;
       if (selector === "[data-workspace-choice]") return workspaceChoices;
       if (selector === "[data-store-name]") {
         const attr = selector.slice(1, -1);
         return [...sourceElements].filter(([k])=>k.endsWith(attr)).flatMap(([, list])=>list);
       }
-      if (selector === "[data-task]") return [...taskCards, ...(elements.get("task-detail").dataset.task ? [elements.get("task-detail")] : [])];
+      if (selector === "[data-task]") return [...taskRows, ...(elements.get("task-detail").dataset.task ? [elements.get("task-detail")] : [])];
       return [];
     },
   };
@@ -159,7 +159,7 @@ async function openPage(workspaces, sources = [], tasks = [], hash = "#projects"
   });
   await setImmediate();
   return { elements, location, get stateCalls() { return stateCalls; }, get storage() { return storage; }, get workspaceChoices() { return workspaceChoices; },
-    sourceElements: attr=>document.querySelectorAll("[data-"+attr+"]"), sourceRequests, nav, connections, get taskCards() { return taskCards; }, get taskDetailCalls() { return taskDetailCalls; },
+    sourceElements: attr=>document.querySelectorAll("[data-"+attr+"]"), sourceRequests, nav, connections, get taskRows() { return taskRows; }, get taskDetailCalls() { return taskDetailCalls; },
     update(next) { state = { ...state, ...next }; },
     async tick() { intervals.forEach((callback) => callback()); await setImmediate(); },
     get focused() { return focused; }, get createCalls() { return createCalls; },
@@ -256,10 +256,11 @@ test("sidebar data sources opens shared stream configuration for the selected re
   assert.doesNotMatch(ui.elements.get("active-workspace").innerHTML,/acme\/failed/);
 });
 
-test("workspace switching scopes task cards, the open filter works, and polling discovers new tasks", async () => {
+test("workspace switching scopes task rows, the open filter works, and polling discovers new tasks", async () => {
   const task = (id, workspaceId, status = "INVESTIGATION_PENDING") => ({ id, workspaceId, project: "acme/api", title: id, status, statusLabel: status, updatedAt: new Date().toISOString() });
   const ui = await openPage([workspace("first"), workspace("second")], [], [task("first-error", "first"), task("second-error", "second"), task("second-closed", "second", "CLOSED")]);
-  assert.match(ui.elements.get("task-list").innerHTML, /first-error/);
+  assert.match(ui.elements.get("task-list").innerHTML, /<ul role="list"><li><button[^>]+data-task="first-error"[^>]+aria-haspopup="dialog"/);
+  assert.match(ui.elements.get("task-list").innerHTML, /日志 \/ 请求[\s\S]*最近发生/);
   assert.doesNotMatch(ui.elements.get("task-list").innerHTML, /second-error/);
   ui.elements.get("active-workspace").change("second");
   await setImmediate();
@@ -267,19 +268,19 @@ test("workspace switching scopes task cards, the open filter works, and polling 
   assert.doesNotMatch(ui.elements.get("task-list").innerHTML, /first-error/);
   ui.elements.get("filter-pending").click();
   await setImmediate();
-  assert.deepEqual(ui.taskCards.map(card => card.dataset.task), ["second-error"]);
+  assert.deepEqual(ui.taskRows.map(card => card.dataset.task), ["second-error"]);
   ui.elements.get("filter-open").click();
   await setImmediate();
-  assert.equal(ui.taskCards.length, 0);
+  assert.equal(ui.taskRows.length, 0);
   ui.update({ tasks: [task("new-error", "second", "INVESTIGATING")] });
   await ui.tick();
   assert.match(ui.elements.get("task-list").innerHTML, /new-error/);
   ui.elements.get("filter-approval").click();
   await setImmediate();
-  assert.equal(ui.taskCards.length, 0);
+  assert.equal(ui.taskRows.length, 0);
   ui.update({tasks: [task("approved-next", "second", "AWAITING_APPROVAL"), task("waiting", "second")]});
   await ui.tick();
-  assert.deepEqual(ui.taskCards.map(card => card.dataset.task), ["approved-next"]);
+  assert.deepEqual(ui.taskRows.map(card => card.dataset.task), ["approved-next"]);
   assert.equal(ui.elements.get("filter-approval")["aria-pressed"], "true");
   assert.ok(ui.stateCalls >= 3);
   assert.doesNotMatch(page, /data-view="tasks"/);
@@ -295,10 +296,10 @@ test("completed filter stays selected through polling, respects Workspace and re
   await setImmediate();
   assert.equal(el("filter-completed")["aria-pressed"],"true");
   assert.equal(el("filter-open")["aria-pressed"],"false");
-  assert.deepEqual(ui.taskCards.map(card => card.dataset.task),["VERIFIED","CLOSED"]);
+  assert.deepEqual(ui.taskRows.map(card => card.dataset.task),["VERIFIED","CLOSED"]);
   ui.update({tasks:tasks.filter(t=>t.status !== "CLOSED")});
   await ui.tick();
-  assert.deepEqual(ui.taskCards.map(card => card.dataset.task),["VERIFIED"]);
+  assert.deepEqual(ui.taskRows.map(card => card.dataset.task),["VERIFIED"]);
   el("active-workspace").change("other");
   await setImmediate();
   assert.match(el("task-list").innerHTML,/当前没有已完成的调查任务/);
@@ -306,7 +307,7 @@ test("completed filter stays selected through polling, respects Workspace and re
   el("filter-all").click();
   await setImmediate();
   assert.equal(el("filter-completed")["aria-pressed"],"false");
-  assert.equal(ui.taskCards.length,4);
+  assert.equal(ui.taskRows.length,4);
 });
 
 test("task detail stays closed after polling and can be reopened without dialog click or keyboard handlers", async () => {
@@ -315,7 +316,7 @@ test("task detail stays closed after polling and can be reopened without dialog 
   const dialog = ui.elements.get("task-detail");
   const close = ui.elements.get("close-task-detail");
   for (let cycle = 0; cycle < 2; cycle++) {
-    ui.taskCards[0].click();
+    ui.taskRows[0].click();
     await setImmediate();
     assert.equal(dialog.open, true);
     assert.match(ui.elements.get("task-detail-meta").textContent, /错误日志 4 条 · 请求 2 次/);
@@ -354,7 +355,7 @@ test("task detail displays the full task ID and separates error evidence from in
     groupedLogs: [{ logEvidenceJson: { msg: "raw-error-evidence", status: "502" } }],
     investigation: { summary: "investigation-summary <img>", rootCause: "root-cause", proposedFix: "fix-proposal", confidence: "low", codeContext: ["handler.ts:12"], evidence: { relatedLogs: [{ msg: "request-context" }], summary: { totalLogs: 66, totalRequests: 48 }, selection: { omittedLogs: 2 } } } };
   const ui = await openPage([workspace("ready")], [], [task]);
-  ui.taskCards[0].click();
+  ui.taskRows[0].click();
   await setImmediate();
   assert.equal(ui.elements.get("task-detail-id").textContent, `任务 ID：${task.id}`);
   assert.match(ui.elements.get("task-detail-logs").textContent, /raw-error-evidence/);
@@ -523,7 +524,7 @@ test("task detail names the triggering stream, reporting repo, evidence trail an
   };
   const ui = await openPage([workspace("ready")], [], [task]);
   assert.match(ui.elements.get("task-list").innerHTML, /触发日志源：checkout-errors \/ telemetry · 报错仓库：g\/checkout/);
-  ui.taskCards[0].click();
+  ui.taskRows[0].click();
   await setImmediate();
   assert.match(ui.elements.get("task-detail-meta").textContent, /checkout-errors \/ telemetry.*source-1.*报错仓库：g\/checkout/);
   const detail = ui.elements.get("task-detail-content").innerHTML;
@@ -549,7 +550,7 @@ test("task detail distinguishes queued, running and paused investigations", asyn
   ]) {
     const task = {id:"state-task", workspaceId:"ready", title:"Request failed", status};
     const ui = await openPage([{...workspace("ready"), automationEnabled}], [], [task]);
-    ui.taskCards[0].click();
+    ui.taskRows[0].click();
     await setImmediate();
     assert.equal(ui.elements.get("task-detail-content").textContent, message);
   }
@@ -567,7 +568,7 @@ test("the same stream can report a confirmed repository and a separate pending t
   assert.match(list, /checkout-errors \/ telemetry · 报错仓库：acme\/checkout/);
   assert.match(list, /checkout-errors \/ telemetry · 报错仓库：待识别/);
   assert.doesNotMatch(el("approval-list").innerHTML,/data-approve/);
-  ui.taskCards[1].click();
+  ui.taskRows[1].click();
   await setImmediate();
   assert.match(el("task-detail-meta").textContent,/状态：待识别[\s\S]*触发日志源：checkout-errors \/ telemetry.*报错仓库：待识别/);
   assert.match(el("task-detail-content").textContent,/多个仓库匹配该工作负载/);
@@ -680,7 +681,7 @@ test("task detail exposes an evidenced repository omitted by the read budget", a
       { projectId: "missing", projectPath: "g/dependency", branch: "stable", status: "FAILED", commitSha: null, reason: "仓内引用 README.md:3", errorCode: "REPOSITORY_BUDGET_EXCEEDED" },
     ] } } };
   const ui = await openPage([workspace("ready")], [], [task]);
-  ui.taskCards[0].click(); await setImmediate();
+  ui.taskRows[0].click(); await setImmediate();
   assert.match(ui.elements.get("task-detail-content").innerHTML, /证据不完整/);
   assert.match(ui.elements.get("conclusion-version-list").innerHTML, /g\/dependency[\s\S]*stable[\s\S]*读取失败：REPOSITORY_BUDGET_EXCEEDED[\s\S]*README.md:3/);
 });
