@@ -1,7 +1,7 @@
 import { isTaskFilter, taskFilters, type TaskFilter } from "./task-filters.js";
 import { handleWorkspaceLogSources } from "./workspace-log-sources.js";
 import { logSourceName } from "./shared-sources.js";
-import { defaultSlsErrorRules, SlsRequestError, WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
+import { billingDetails, defaultSlsErrorRules, SlsRequestError, WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
 import { WorkspaceAutomationService } from "@qolmesgpt/control-plane";
 import { PrismaInvestigationStore } from "@qolmesgpt/control-plane";
 import { backfillSls, AliyunSlsConsumerProtocol } from "@qolmesgpt/workers";
@@ -115,6 +115,7 @@ async function listTasks(runtime: Awaited<ReturnType<typeof getWebRuntime>>, wor
       repositories: task.repositories.map(({ project }) => project.pathWithNamespace),
       title: (() => {
         const log = (task.errorEvent.logEvidenceJson ?? {}) as Record<string, unknown>;
+        if (billingDetails([log]).length) return "支付宝账单自动交付异常";
         const content = typeof log.content === "object" && log.content ? log.content as Record<string, unknown> : {};
         return String(log.msg ?? log.message ?? content.msg ?? content.message ?? "日志错误，需要调查").slice(0, 300);
       })(),
@@ -165,7 +166,7 @@ async function statePayload(workspaceId?: string, filter?: TaskFilter) {
   }));
   const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const errorCount = await runtime.prisma.errorEvent.count({ where: {
-    sourceTimestamp: { gte: cutoff },
+    sourceTimestamp: { gte: cutoff }, NOT: { fingerprint: { startsWith: "billing-summary:" } },
     dataSourceConnection: { ...(workspaceId ? { workspaceId } : {}), workspace: { group: { connection: { userId: runtime.userId } } } },
   } });
   const overview = workspaceId ? {
@@ -355,6 +356,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         occurrenceCount: task.occurrenceCount, requestCount: task.requestCount,
         firstSeenAt: task.firstSeenAt, lastSeenAt: task.lastSeenAt,
         evidenceVersion: task.evidenceVersion, analyzedVersion: task.analyzedVersion,
+        billingDetails: billingDetails(task.events.map(event => event.logEvidenceJson)),
         groupedLogs: task.events, mergedIntoTaskId: task.mergedIntoTaskId,
         ...taskOrigin(task.errorEvent),
         identificationReason: identificationReason(task),

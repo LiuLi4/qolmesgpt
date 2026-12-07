@@ -94,6 +94,27 @@ test("request grouping, fingerprint windows, concurrency, approvals and investig
     const firstBill = await p.errorEvent.findFirstOrThrow({ where: { sourcePositionKey: "bill-1" } });
     assert.equal((await p.investigationTask.findUniqueOrThrow({ where: { id: firstBill.taskId! } })).occurrenceCount, 2);
     assert.equal(await store.persist(source, [bill("bill-3", "102", "EMPTY", "retry"), bill("bill-4", "101", "MISSING_REFUND", "daily")]), 2);
+
+    const scheduled = (key: string, merchant: string, date: string, code: string, offset: number) =>
+      log(key, "", `service=billing event=alipay_automatic_delivery trigger=scheduled source_environment=production merchant_id=${merchant} bill_date=${date} phase=daily check_status=FAIL error_code=${code}`, offset);
+    const receipt = log("receipt", "", "service=billing event=alipay_schedule status=failed bill_date=2026-12-04 phase=daily error_code=AUTOMATIC_DELIVERY_INCOMPLETE", 50000);
+    const previous = scheduled("previous-day", "202", "2026-12-03", "EMPTY", 10000);
+    const next = scheduled("next-day", "202", "2026-12-04", "EMPTY", 50000);
+    const refund = scheduled("refund", "303", "2026-12-04", "REFUND", 50000);
+    assert.equal(await store.persist(source, [previous, next, refund]), 2);
+    const taskFor = async (pos: string) => (await p.errorEvent.findFirstOrThrow({ where: { sourcePositionKey: pos } })).taskId;
+    assert.equal(await taskFor("previous-day"), await taskFor("next-day"));
+    assert.notEqual(await taskFor("next-day"), await taskFor("refund"));
+    await store.persist(source, [receipt, receipt]);
+    const primary = await taskFor("refund");
+    assert.equal(await taskFor("previous-day"), primary);
+    assert.equal(await taskFor("receipt"), null);
+    assert.equal((await p.investigationTask.findUniqueOrThrow({ where: { id: primary! } })).occurrenceCount, 3);
+    await store.persist(source, [scheduled("late", "404", "2026-12-04", "LATE", 50000)]);
+    assert.equal(await taskFor("late"), primary);
+    await store.persist(source, [scheduled("another-round", "505", "2026-12-04", "OTHER", 50100), scheduled("gap", "202", "2026-12-06", "EMPTY", 90000)]);
+    assert.notEqual(await taskFor("another-round"), primary);
+    assert.notEqual(await taskFor("gap"), primary);
   } finally { await db.close(); }
 });
 

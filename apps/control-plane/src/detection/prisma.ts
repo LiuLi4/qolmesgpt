@@ -3,7 +3,8 @@ import { Prisma, type PrismaClient } from "../generated/prisma/client.js";
 import { decryptSecret, redact, type KeyProvider } from "@qolmesgpt/security";
 import { parseEncryptedSecret } from "../integrations/gitlab/types.js";
 import { classifySlsError, createSlsClassifier, parseSlsErrorRules, type SlsErrorRules } from "../integrations/sls/classifier.js";
-import { aggregationIdentity, REQUEST_WINDOW_MS, AGGREGATION_DELAY_MS } from "./aggregation.js";
+import { failuresForReceipt, linkedBillingTaskIds } from "./billing-incident.js";
+import { billingSummary, businessFields, scheduledBill, aggregationIdentity, REQUEST_WINDOW_MS, AGGREGATION_DELAY_MS } from "./aggregation.js";
 
 import { cachedWorkloadOrigin, workloadIdentity } from "../investigation/workload-origin.js";
 
@@ -143,6 +144,23 @@ async function refreshGroup(tx: Prisma.TransactionClient, group: Group): Promise
   else await tx.outboxMessage.updateMany({ where: { aggregateId: group.id, eventType: "InvestigationRequested", claimedAt: null }, data: { availableAt } });
 }
 
+async function joinBillingTasks(tx: Prisma.TransactionClient, scope: Scope, ids: string[]) {
+  if (!ids.length) return null;
+  await tx.$queryRaw(Prisma.sql`SELECT id FROM "InvestigationTask" WHERE id::text IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
+  const [primary, ...others] = await tx.investigationTask.findMany({ where: {
+    workspaceId: scope.workspaceId ?? null, ...(scope.workspaceId ? {} : { projectId: scope.projectId }), id: { in: ids }, mergedIntoTaskId: null,
+    status: { in: ["INVESTIGATION_PENDING", "INVESTIGATING", "AWAITING_APPROVAL"] }, approvals: { none: {} }, repairRuns: { none: {} },
+  }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, createdAt: true, status: true } });
+  if (!primary || !others.length) return primary ?? null;
+  const retired = others.map(task => task.id);
+  await tx.errorEvent.updateMany({ where: { taskId: { in: retired } }, data: { taskId: primary.id } });
+  await tx.outboxMessage.deleteMany({ where: { aggregateId: { in: retired }, eventType: "InvestigationRequested" } });
+  await tx.investigationTask.updateMany({ where: { OR: [{ id: { in: retired } }, { mergedIntoTaskId: { in: retired } }] },
+    data: { status: "CLOSED", mergedIntoTaskId: primary.id } });
+  await refreshGroup(tx, primary);
+  return { ...primary, status: primary.status === "AWAITING_APPROVAL" ? "INVESTIGATION_PENDING" : primary.status };
+}
+
 const eligibleSource: Prisma.DataSourceConnectionWhereInput = {
   status: "ENABLED",
   workspace: { automationEnabled: true },
@@ -256,7 +274,7 @@ export class PrismaSlsDetectionStore {
     if (workerId && !(await this.renew(source.id, workerId))) throw new Error("SLS worker lost its connection lease");
     const classify = source.errorRules ? createSlsClassifier(source.errorRules) : classifySlsError;
     const matches = [...new Map(logs
-      .filter(({ record }) => classify(record).isError)
+      .filter(({ record }) => classify(record).isError || billingSummary(businessFields(record)))
       .map((log) => [requiredString(log.sourcePositionKey, "source position"), log])).values()];
     if (!matches.length) return 0;
     let created = 0;
@@ -293,6 +311,8 @@ export class PrismaSlsDetectionStore {
         if (existing.length) return 0;
         const sourceDate = sourceTimestamp(log.record);
         const identity = aggregationIdentity(log.record);
+        const business = businessFields(log.record);
+        if (billingSummary(business)) identity.fingerprint = "billing-summary:" + identity.fingerprint;
         const logEvidenceJson = evidence(log.record, [source.accessKeyId ?? "", source.accessKeySecret ?? "", source.securityToken ?? ""]);
         const workloadKey = actual.workspaceId ? workloadIdentity(logEvidenceJson) : null;
         const originProjectId = actual.workspaceId && workloadKey ? await cachedWorkloadOrigin(tx, actual.workspaceId, source.id, logEvidenceJson) : null;
@@ -301,7 +321,20 @@ export class PrismaSlsDetectionStore {
           logEvidenceJson,
           ...identity,
         } });
-        const candidate = await findGroup(tx, source, event, sourceDate);
+        if (billingSummary(business)) {
+          const groups = new Map<string, Set<string>>();
+          for (const failure of await failuresForReceipt(tx, event)) {
+            const check = businessFields(object(failure.logEvidenceJson));
+            const key = JSON.stringify([failure.originProjectId ?? failure.workloadKey, check.tenant, check.environment]);
+            const ids = groups.get(key) ?? new Set<string>();
+            ids.add(failure.taskId!);
+            groups.set(key, ids);
+          }
+          for (const ids of groups.values()) if (ids.size > 1) await joinBillingTasks(tx, source, [...ids]);
+          return 0;
+        }
+        const linked = scheduledBill(business) ? await joinBillingTasks(tx, source, await linkedBillingTaskIds(tx, event)) : null;
+        const candidate = linked ?? await findGroup(tx, source, event, sourceDate);
         if (candidate) {
           await tx.errorEvent.update({ where: { id: event.id }, data: { taskId: candidate.id } });
           await refreshGroup(tx, candidate);
@@ -317,6 +350,21 @@ export class PrismaSlsDetectionStore {
       }, { timeout: 30_000 });
     }
     return created;
+  }
+
+  /** Reapply business links to an explicitly selected set of historical investigations. */
+  async reconcileBillingTasks(workspaceId: string, taskIds: readonly string[]) {
+    const scope = { workspaceId, projectId: null };
+    const allowed = new Set(taskIds);
+    return this.prisma.$transaction(async tx => {
+      await lockScope(tx, scope);
+      const events = await tx.errorEvent.findMany({ where: { taskId: { in: [...allowed] }, groupedTask: { workspaceId } } });
+      for (const event of events) {
+        const ids = await linkedBillingTaskIds(tx, event);
+        await joinBillingTasks(tx, scope, ids.filter(id => allowed.has(id)));
+      }
+      return tx.investigationTask.findMany({ where: { workspaceId, id: { in: [...allowed] }, mergedIntoTaskId: null }, select: { id: true, occurrenceCount: true } });
+    }, { timeout: 30000 });
   }
 
   /** Reconcile duplicates without deleting evidence; historical completed investigations require explicit opt-in. */

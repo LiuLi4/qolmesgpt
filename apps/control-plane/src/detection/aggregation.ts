@@ -36,7 +36,7 @@ export function businessFields(record: Readonly<Record<string, unknown>>) {
     run: identifier(field("run_id", "runId")), event: field("event"), date: field("bill_date", "billDate"),
     merchant: field("merchant_id", "merchantId"), tenant: field("tenant_id", "tenantId"),
     environment: field("source_environment", "sourceEnvironment"), code: field("error_code", "errorCode"),
-    phase: field("phase"), check: field("check_status", "checkStatus"), status: field("status"),
+    trigger: field("trigger"), phase: field("phase"), check: field("check_status", "checkStatus"), status: field("status"),
     businessId: identifier(field("business_id", "businessId")), service: field("service"),
   };
 }
@@ -44,6 +44,27 @@ export type BusinessFields = ReturnType<typeof businessFields>;
 
 export function billingSummary(b: BusinessFields) {
   return b.event === "alipay_schedule" && b.status === "failed" && b.code === "AUTOMATIC_DELIVERY_INCOMPLETE";
+}
+
+export function scheduledBill(b: BusinessFields) {
+  return b.event === "alipay_automatic_delivery" && b.trigger === "scheduled" && b.check === "FAIL"
+    && !!b.code && !!b.merchant && !!b.environment && !!b.service && validBillDate(b.date);
+}
+
+function validBillDate(date: string) {
+  const day = Date.parse(date + "T00:00:00Z");
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(day) && new Date(day).toISOString().slice(0, 10) === date;
+}
+
+export function adjacentBillFingerprints(b: BusinessFields) {
+  return [-1, 0, 1].map(offset => {
+    const date = new Date(Date.parse(b.date) + offset * 86_400_000).toISOString().slice(0, 10);
+    return dimensionHash(businessFingerprint({ ...b, date })!);
+  });
+}
+
+function dimensionHash(dimensions: string[]) {
+  return "business:" + createHash("sha256").update(JSON.stringify(dimensions)).digest("hex");
 }
 
 function businessFingerprint(b: BusinessFields) {
@@ -81,7 +102,7 @@ export function aggregationIdentity(record: Readonly<Record<string, unknown>>) {
   // Preserve exception type, status and route; only volatile identifiers/numbers in the message are normalized.
   const business = businessFields(fields);
   const dimensions = businessFingerprint(business);
-  const fingerprint = dimensions ? "business:" + createHash("sha256").update(JSON.stringify(dimensions)).digest("hex") : createHash("sha256").update(JSON.stringify([
+  const fingerprint = dimensions ? dimensionHash(dimensions) : createHash("sha256").update(JSON.stringify([
     service, component, detail.type ?? detail.name ?? fields.errorType ?? "", fields.status ?? "",
     fields.method ?? "", fields.route ?? fields.routeTemplate ?? "", normalizeErrorMessage(message),
   ])).digest("hex");
@@ -94,4 +115,19 @@ export function aggregationIdentity(record: Readonly<Record<string, unknown>>) {
 
 export function runCorrelation(b: BusinessFields) {
   return b.run ? "run:" + JSON.stringify([b.service, b.environment, b.tenant, b.merchant, b.run]) : null;
+}
+
+/** Summarize only the supplied failure records; context rows can repeat triggers. */
+export function billingDetails(records: readonly unknown[]) {
+  const groups = new Map<string, { merchant: string; tenant: string; date: string; code: string; occurrences: number }>();
+  for (const record of records) {
+    if (!record || typeof record !== "object" || Array.isArray(record)) continue;
+    const b = businessFields(record as Record<string, unknown>);
+    if (!scheduledBill(b)) continue;
+    const key = JSON.stringify([b.environment, b.service, b.tenant, b.merchant, b.date, b.code]);
+    const row = groups.get(key) ?? { merchant: b.merchant, tenant: b.tenant, date: b.date, code: b.code, occurrences: 0 };
+    row.occurrences++;
+    groups.set(key, row);
+  }
+  return [...groups.values()].sort((a, b) => a.date.localeCompare(b.date) || a.merchant.localeCompare(b.merchant) || a.code.localeCompare(b.code));
 }

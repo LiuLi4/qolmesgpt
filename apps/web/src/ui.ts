@@ -180,6 +180,10 @@ document.getElementById('task-detail-id').textContent='任务 ID：'+data.id;
 var labels={PENDING_IDENTIFICATION:'待识别',INVESTIGATION_PENDING:'待调查',INVESTIGATING:'调查中',AWAITING_APPROVAL:'待审批',REPAIRING:'修复中',VERIFIED:'已验证',FAILED:'失败',CLOSED:'已关闭'};
 document.getElementById('task-detail-meta').textContent='状态：'+(labels[data.status]||data.status)+' · 错误日志 '+data.occurrenceCount+' 条 · 请求 '+data.requestCount+' 次\n首次：'+formatTime(data.firstSeenAt)+' · 最近：'+formatTime(data.lastSeenAt)+(data.mergedIntoTaskId?'\n已归并至任务：'+data.mergedIntoTaskId:'');
 document.getElementById('task-detail-meta').textContent+='\n'+taskOrigin(data,true);
+if(data.billingDetails?.length){
+ var lines=data.billingDetails.map(function(row){return row.date+' · 商户 '+row.merchant+(row.tenant?' · 租户 '+row.tenant:'')+' · '+row.code+' · '+row.occurrences+' 次';});
+ document.getElementById('task-detail-meta').textContent+='\n业务失败明细'+(data.occurrenceCount>100?'（已展示的 100 条日志）':'')+'\n'+lines.join('\n');
+}
 var result=data.investigation||{};var logs=data.groupedLogs||[];
 document.getElementById('task-detail-logs').textContent=logs.length?'聚合日志（最多展示 100 条）\n\n'+JSON.stringify(logs,null,2):data.logEvidence?JSON.stringify(data.logEvidence,null,2):'尚无错误日志证据。';
 document.getElementById('task-context-logs').textContent=result.evidence?JSON.stringify({taskSummary:result.evidence.summary||'旧调查未记录全任务统计',selection:result.evidence.selection||'旧调查未记录取证覆盖率',relatedLogs:result.evidence.relatedLogs||[]},null,2):'尚未取得同请求上下文。';
