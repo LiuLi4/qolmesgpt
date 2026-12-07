@@ -187,7 +187,7 @@ test("successful creation opens log setup for the new Workspace before finishing
   assert.match(ui.elements.get("workspace-create-title").textContent, /第二步.*acme\/second/);
   assert.match(ui.elements.get("workspace-monitor").innerHTML, /尚未配置共享日志源/);
   assert.equal(ui.elements.get("configure-source").disabled, false);
-  assert.equal(ui.elements.get("shared-sources-panel").parentElement.id, "wizard-source-slot");
+  assert.equal(ui.elements.get("source-telemetry").parentElement.id, "wizard-source-slot");
   assert.equal(ui.elements.get("workspace-sources").hidden, true);
   assert.equal(ui.elements.get("workspace-log-step").hidden, false);
   ui.elements.get("finish-workspace").click();
@@ -342,7 +342,9 @@ test("overview opens each Workspace and investigation tasks are its last tab", (
   assert.match(tabs, /workspace-tab-overview[\s\S]*workspace-tab-designer[\s\S]*workspace-tab-sources[\s\S]*workspace-tab-tasks/);
   assert.doesNotMatch(page, /data-view="overview"/);
   const sources = page.slice(page.indexOf('<section id="workspace-sources"'), page.indexOf('<div id="workspace-activity"'));
-  assert.match(sources, /id="shared-sources-panel"/);
+  assert.doesNotMatch(sources, /id="shared-sources-panel"/);
+  assert.equal((sources.match(/id="configure-source"/g) || []).length, 1);
+  assert.match(sources, /id="source-telemetry"><div class="section-title source-heading"><h3>当前日志实时详情<\/h3><span[^>]*>[^<]*<\/span><button[^>]*id="configure-source"/);
   assert.match(page, /id="workspace-log-step" hidden>[\s\S]*?id="wizard-source-slot"[\s\S]*?id="finish-workspace"/);
   assert.match(sources, /id="monitor-source" aria-label="切换日志数据源"/);
   assert.match(sources, /当前日志实时详情/);
