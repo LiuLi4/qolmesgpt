@@ -292,6 +292,7 @@ model ErrorEvent {
   @@unique([dataSourceConnectionId, sourcePositionKey])
   @@index([dataSourceConnectionId, sourceTimestamp])
   @@index([fingerprint])
+  @@index([taskId, createdAt, id])
   @@index([taskId, sourceTimestamp])
   @@index([correlationKey])
 }
@@ -325,6 +326,8 @@ model InvestigationTask {
   @@index([projectId, status, createdAt])
   @@index([workspaceId, status, createdAt])
   @@index([workspaceId, lastSeenAt])
+  @@index([updatedAt, id])
+  @@index([mergedIntoTaskId])
 }
 
 model Approval {

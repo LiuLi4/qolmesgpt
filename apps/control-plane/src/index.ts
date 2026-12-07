@@ -6,6 +6,7 @@ export { PrismaSlsDetectionStore } from "./detection/prisma.js";
 export type { EnabledSlsSource, DetectionLog } from "./detection/prisma.js";
 export { classifySlsError, defaultSlsErrorRules } from "./integrations/sls/classifier.js";
 export { aggregationIdentity, normalizeErrorMessage, logFields, REQUEST_WINDOW_MS } from "./detection/aggregation.js";
+export { investigationRetentionDays, retentionBatchSize } from "./detection/retention.js";
 export { createSlsDetectionRuntime } from "./detection/runtime.js";
 export { PrismaInvestigationStore } from "./investigation/prisma.js";
 export type { InvestigationJob, InvestigationResult } from "./investigation/prisma.js";
