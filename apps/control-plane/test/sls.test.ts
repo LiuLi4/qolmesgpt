@@ -92,3 +92,10 @@ test("SLS adapter rejects unbounded reads and invalid endpoints", async () => {
   const result = await adapter.readSample(config, { from: new Date(0), to: new Date(20 * 60_000) }, 101);
   assert.equal(result.status, "failed");
 });
+
+test("billing success and scheduler rollups remain searchable context, failed merchant checks trigger", () => {
+  const log = (msg: string) => ({ content: JSON.stringify({ level: "error", msg }) });
+  assert.equal(classifySlsError(log("event=alipay_automatic_delivery check_status=PASS error_code=")).isError, false);
+  assert.equal(classifySlsError(log("event=alipay_schedule status=failed error_code=AUTOMATIC_DELIVERY_INCOMPLETE")).isError, false);
+  assert.equal(classifySlsError(log("event=alipay_automatic_delivery check_status=FAIL error_code=EMPTY")).isError, true);
+});

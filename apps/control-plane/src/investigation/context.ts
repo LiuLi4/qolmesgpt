@@ -6,7 +6,8 @@ import { classifySlsError, createSlsClassifier } from "../integrations/sls/class
 import { AliyunSlsAdapter } from "../integrations/sls/adapter.js";
 import { packInvestigationEvidence, prioritizeEvidence, requestKey, evidenceCorrelation, evidenceFields, evidenceIdOf, completionLog } from "./evidence.js";
 import { repositoryAliases, referencedProjects, type goModulePins } from "./repository-leads.js";
-import { correlationIdentity, logFields } from "../detection/aggregation.js";
+import { businessSearches, matchSearch, type LogSearch } from "./business-search.js";
+import { businessFields, correlationIdentity, logFields } from "../detection/aggregation.js";
 import { evidence, type EnabledSlsSource, type PrismaSlsDetectionStore } from "../detection/prisma.js";
 import { workloadIdentity } from "./workload-origin.js";
 import type { RepositorySnapshot, RepositoryVersion } from "./repositories.js";
@@ -22,15 +23,18 @@ type OpenSnapshot = (repo: Repo, deadline?: number) => Promise<RepositorySnapsho
 function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, adapter: AliyunSlsAdapter, relatedLogs: unknown[], diagnostics: string[], deadline = Infinity, initialLogs: readonly unknown[] = job.relatedLogs) {
   const requestIds = new Set<string>();
   const requests = prioritizeEvidence(initialLogs).filter((entry) => {
-    const key = evidenceCorrelation(entry).correlationKey;
+    const correlation = evidenceCorrelation(entry).correlationKey;
+    const business = businessSearches(businessFields(evidenceFields(entry)));
+    const key = correlation ?? (business.length ? JSON.stringify([object(entry).sourceId, object(entry).originProjectId, business, object(entry).timestamp]) : null);
     if (!key || requestIds.has(key)) return false;
     requestIds.add(key); return true;
   }).slice(0, 6).map(object);
   const localOwners = new Set(requests.map((e) => e.originProjectId).filter((id): id is string => typeof id === "string"));
-  const localOnly = localOwners.size > 0 && requests.every((e) => e.originProjectId && !evidenceCorrelation(e).traceId);
+  let localOnly = localOwners.size > 0 && requests.every((e) => e.originProjectId && !evidenceCorrelation(e).traceId);
   // Stored events already passed the source rules in effect when they were ingested.
   const errorEntries = new Set(initialLogs.filter(entry => object(entry).eventId || classifySlsError(evidenceFields(entry)).isError));
   const visited = new Set<string>();
+  const discoveredTraces = new Map<string, Record<string, unknown>>();
   const origins = new Map<string, string | null>();
   async function lookup(sourceId: string, record: unknown) {
     if (!job.workspaceId) return null;
@@ -49,7 +53,10 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
     if (!diagnostics.includes(message)) diagnostics.push(message);
   }
   async function collect(preferred: ReadonlyMap<string, string>, mode: "initial" | "targeted" | "final", discover?: (records: unknown[]) => void) {
-    if (!requests.length) return;
+    if (!requests.length) {
+      if (initialLogs.length) gap("触发日志缺少可用于回查的 traceId、requestId、运行编号或业务标识。");
+      return;
+    }
     const start = Date.now();
     const end = Math.min(deadline, start + remainingMs);
     const fetchCandidates = async (): Promise<EnabledSlsSource[]> => {
@@ -87,37 +94,61 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
         visited.add(source.id);
         const classify = source.errorRules ? createSlsClassifier(source.errorRules) : classifySlsError;
         const matched: unknown[] = [];
-        for (const event of requests) {
+        for (const event of [...requests, ...[...discoveredTraces.values()].filter(entry => entry.sourceId !== source.id)]) {
           if (Date.now() >= end) { gap("Log context collection time budget reached"); break; }
           const fields = evidenceFields(event);
           const { traceId: trace, requestId } = evidenceCorrelation(event);
-          const id = trace ?? requestId;
           const time = new Date(String(event.timestamp)).getTime();
-          if (!id || !Number.isFinite(time)) continue;
-          if (!trace && event.originProjectId && source.id !== event.sourceId && !source.mappedProjectIds?.includes(String(event.originProjectId))) continue;
-          if (collection.queries >= 60) { gap("Log query budget reached (60 queries); source/request coverage incomplete"); break; }
-          collection.queries++;
-          queriedSources.add(source.id);
-          collection.sourcesQueried = queriedSources.size;
-          const result = await adapter.search(source, `"${id}"`, { from: new Date(time - 5 * 60_000), to: new Date(time + 5 * 60_000) }, 100, Math.max(1, end - Date.now()));
-          if (result.status === "failed") incomplete = true;
-          collection.rowsReturned += result.records.length;
-          const before = matched.length;
-          for (const record of result.records) {
-            const log = logFields(record);
-            const live = correlationIdentity(log);
-            if ((trace ? live.traceId : live.requestId) !== id) continue;
-            const sourceTime = record.__time__ == null || record.__time__ === "" ? NaN : new Date(Number(record.__time__) * 1000).getTime();
-            const originProjectId = await lookup(source.id, record);
-            if (!trace && (event.originProjectId ?? null) !== originProjectId) continue;
-            if (!trace && ((log.service ?? "") !== (fields.service ?? "") || (!fields.service && source.id !== event.sourceId))) continue;
-            const entry = { provenance: "sls-context", sourceId: source.id, originProjectId, traceId: live.traceId, requestId: live.requestId,
-              timestamp: new Date(Number.isFinite(sourceTime) ? sourceTime : time).toISOString(), log: evidence(record, [source.accessKeyId, source.accessKeySecret, source.securityToken ?? ""]) };
-            matched.push(entry);
-            if (classify(record).isError) errorEntries.add(entry);
+          if (!Number.isFinite(time)) continue;
+          const business = businessFields(fields);
+          const plans: LogSearch[] = [];
+          if (trace) plans.push({ kind: "trace", id: trace });
+          else if (requestId) plans.push({ kind: "request", id: requestId });
+          const sourceLocal = source.id === event.sourceId;
+          if (sourceLocal) plans.push(...businessSearches(business));
+          const seen = new Set<string>();
+          for (const plan of plans) {
+            if (collection.queries >= 60 || Date.now() >= end) { gap("Log context collection budget reached"); break; }
+            if (plan.kind !== "trace" && !sourceLocal && event.originProjectId && !source.mappedProjectIds?.includes(String(event.originProjectId))) continue;
+            collection.queries++;
+            queriedSources.add(source.id);
+            collection.sourcesQueried = queriedSources.size;
+            const result = await adapter.search(source, `"${plan.id}"`, { from: new Date(time - 5 * 60_000), to: new Date(time + 5 * 60_000) }, 100, Math.max(1, end - Date.now()));
+            if (result.status === "failed") incomplete = true;
+            collection.rowsReturned += result.records.length;
+            const before = matched.length;
+            const thisQuery = new Set<string>();
+            for (const record of result.records) {
+              const log = logFields(record);
+              const sourceTime = record.__time__ == null || record.__time__ === "" ? NaN : Number(record.__time__) * 1000;
+              if (!matchSearch(plan, business, log, Math.abs(time - sourceTime) / 1000)) continue;
+              const cached = await lookup(source.id, record);
+              const workload = sourceLocal && !cached && event.originProjectId ? workloadIdentity(fields) : null;
+              const originProjectId = cached ?? (workload && workload === workloadIdentity(record) ? String(event.originProjectId) : null);
+              if (plan.kind !== "trace" && ((event.originProjectId ?? null) !== originProjectId ||
+                (log.service ?? "") !== (fields.service ?? "") || (!fields.service && !sourceLocal))) continue;
+              const rowKey = JSON.stringify(record);
+              if (seen.has(rowKey)) continue;
+              thisQuery.add(rowKey);
+              const live = correlationIdentity(log);
+              const entry = { provenance: "sls-context", sourceId: source.id, originProjectId, traceId: live.traceId, requestId: live.requestId,
+                timestamp: new Date(Number.isFinite(sourceTime) ? sourceTime : time).toISOString(), log: evidence(record, [source.accessKeyId, source.accessKeySecret, source.securityToken ?? ""]) };
+              matched.push(entry);
+              if (classify(record).isError) errorEntries.add(entry);
+              // A locally verified run can reveal a trace that was missing on the triggering event.
+              if (plan.kind === "run" && live.traceId && plans.length < 5 && !plans.some(p => p.kind === "trace" && p.id === live.traceId)) {
+                plans.push({ kind: "trace", id: live.traceId });
+                if (discoveredTraces.size < 3 && originProjectId === job.originProjectId && !discoveredTraces.has(live.traceId)) {
+                  discoveredTraces.set(live.traceId, entry);
+                  localOnly = false;
+                  candidates = [];
+                }
+              }
+            }
+            for (const key of thisQuery) seen.add(key);
+            collection.rowsCorrelated += matched.length - before;
+            diagnostics.push(`${source.id} (${source.project}/${source.logstore}): ${result.status}${result.errorCode ? ` (${result.errorCode})` : ""}; ${plan.kind}=${plan.id}; ±5min; limit=100; returned=${result.records.length}; correlated=${matched.length - before}`);
           }
-          collection.rowsCorrelated += matched.length - before;
-          diagnostics.push(`${source.id} (${source.project}/${source.logstore}): ${result.status}${result.errorCode ? ` (${result.errorCode})` : ""}; trace/request=${id}; ±5min; limit=100; returned=${result.records.length}; correlated=${matched.length - before}`);
         }
         relatedLogs.push(...matched);
         const previous = preferred.size;
@@ -133,7 +164,7 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
 function diagnosticMarkers(fields: Record<string, unknown>): string[] {
   const err = object(fields.err);
   const error = object(fields.error);
-  const codes = [fields.providerSubCode, fields.subCode, fields.errorCode, err.code, error.code, fields.providerCode, fields.code]
+  const codes = [fields.providerSubCode, fields.subCode, fields.errorCode, businessFields(fields).code, err.code, error.code, fields.providerCode, fields.code]
     .filter((value): value is string => typeof value === "string" && /^[A-Za-z0-9_.:-]{4,100}$/.test(value) && /[a-z]/i.test(value));
   const messages = [err.message, error.message, fields.msg, fields.message]
     .filter((value): value is string => typeof value === "string" && value.trim().length >= 4 && value.length <= 100 && !/[\r\n]/.test(value)
@@ -228,6 +259,8 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
     for (const entry of entries) {
       const record = object(entry);
       const request = requestKey(entry);
+      const trace = evidenceCorrelation(entry).traceId;
+      if (record.originProjectId === originId && trace) originTraces.add(trace);
       if (!linkedToOrigin(entry)) continue;
       const reason = `关联日志 ${evidenceIdOf(entry)} · ${request} · 源 ${record.sourceId ?? "未知"}`;
       if (typeof record.originProjectId === "string") addLead(record.originProjectId, reason);

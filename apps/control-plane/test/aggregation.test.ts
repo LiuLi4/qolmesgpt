@@ -85,6 +85,15 @@ test("request grouping, fingerprint windows, concurrency, approvals and investig
     const legacy = await p.investigationTask.findFirstOrThrow({ where: { mergedIntoTaskId: null, events: { some: { traceId: "legacy-trace" } } } });
     assert.equal(legacy.occurrenceCount, 3);
     assert.equal(legacy.requestCount, 1);
+
+    const bill = (position: string, merchant: string, code: string, phase: string) =>
+      log(position, "same-scheduler-trace", `event=alipay_automatic_delivery merchant_id=${merchant} bill_date=2026-12-04 check_status=FAIL error_code=${code} phase=${phase}`);
+    const daily = bill("bill-1", "101", "EMPTY", "daily");
+    const repeated = bill("bill-2", "101", "EMPTY", "retry");
+    assert.equal(await store.persist(source, [daily, repeated, repeated]), 1);
+    const firstBill = await p.errorEvent.findFirstOrThrow({ where: { sourcePositionKey: "bill-1" } });
+    assert.equal((await p.investigationTask.findUniqueOrThrow({ where: { id: firstBill.taskId! } })).occurrenceCount, 2);
+    assert.equal(await store.persist(source, [bill("bill-3", "102", "EMPTY", "retry"), bill("bill-4", "101", "MISSING_REFUND", "daily")]), 2);
   } finally { await db.close(); }
 });
 
@@ -236,4 +245,15 @@ test("repository evidence preserves only safe classified failures and never upst
     assert.ok(prepared.repositoryVersions?.every(v => v.commitSha === null && v.status === "FAILED"));
     assert.doesNotMatch(JSON.stringify(prepared), /private-provider-response/);
   }
+});
+
+test("business fingerprints aggregate retries and distinguish merchant, date and failure", () => {
+  const msg = "event=alipay_automatic_delivery phase=daily run_id=r1 tenant_id= merchant_id=101 source_environment=production bill_date=2026-12-04 check_status=FAIL error_code=EMPTY";
+  const id = (text: string) => aggregationIdentity({ content: JSON.stringify({ msg: text, service: "billing" }) });
+  const retry = id(msg.replace("daily", "retry").replace("r1", "r2"));
+  assert.match(retry.fingerprint, /^business:/);
+  assert.equal(retry.fingerprint, id(msg).fingerprint);
+  assert.notEqual(retry.correlationKey, id(msg).correlationKey);
+  for (const [a, b] of [["101", "102"], ["12-04", "12-05"], ["EMPTY", "REFUND"], ["production", "staging"]])
+    assert.notEqual(id(msg.replace(a!, b!)).fingerprint, retry.fingerprint);
 });

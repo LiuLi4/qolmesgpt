@@ -100,7 +100,7 @@ async function findGroup(tx: Prisma.TransactionClient, scope: Scope, identity: {
     approvals: { none: {} }, repairRuns: { none: {} },
   };
   for (const mode of ["request", "fingerprint"] as const) {
-    if (mode === "request" && !identity.correlationKey) continue;
+    if (mode === "request" && (!identity.correlationKey || identity.fingerprint.startsWith("business:"))) continue;
     const distributedTrace = mode === "request" && Boolean(identity.correlationKey?.startsWith("trace:"));
     const unknownOrigin = scope.workspaceId && !identity.originProjectId;
     if (unknownOrigin && !identity.workloadKey && !distributedTrace) continue;
@@ -110,7 +110,7 @@ async function findGroup(tx: Prisma.TransactionClient, scope: Scope, identity: {
     const group = await tx.investigationTask.findFirst({ where: {
       ...base,
       // Cross-repository traces may explain propagation. Fingerprints alone must retain the original reporting repository.
-      errorEvent: reportingScope,
+      errorEvent: { ...reportingScope, ...(mode === "request" ? { NOT: { fingerprint: { startsWith: "business:" } } } : {}) },
       ...(mode === "request" ? {
         firstSeenAt: { gte: new Date(timestamp.getTime() - REQUEST_WINDOW_MS) },
         lastSeenAt: { lte: new Date(timestamp.getTime() + REQUEST_WINDOW_MS) },
@@ -190,7 +190,7 @@ export class PrismaSlsDetectionStore {
 
   async listEnabled(connectionId?: string, scope?: InvestigationSourceScope, preferredProjects: readonly string[] = []): Promise<EnabledSlsSource[]> {
     const where: Prisma.DataSourceConnectionWhereInput = {
-      ...eligibleSource, type: "ALIYUN_SLS",
+      ...(scope ? { status: "ENABLED" as const, streamKey: { not: null } } : eligibleSource), type: "ALIYUN_SLS",
       ...(scope ? { workspaceId: scope.workspaceId ?? null, ...(scope.workspaceId ? {} : { projectId: scope.projectId }) } : {}),
       ...(scope?.localOwnerIds?.length ? { OR: [
         ...(scope.triggerSourceId ? [{ id: scope.triggerSourceId }] : []),
@@ -241,6 +241,7 @@ export class PrismaSlsDetectionStore {
         });
       } catch {
         scope?.onUnavailable?.(connection.id);
+        if (scope) continue; // Historical queries do not change the live consumer state.
         await this.prisma.sLSConsumerState.upsert({
           where: { connectionId: connection.id },
           create: { connectionId: connection.id, consumerGroup: `qolmesgpt-${connection.id}`, status: "FAILED", checkpointSummary: { lagging: true, errorCode: "INVALID_CREDENTIAL_CONFIG" } },

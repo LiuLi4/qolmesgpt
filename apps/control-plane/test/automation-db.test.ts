@@ -33,6 +33,8 @@ test("pausing ingestion fences consumers while active and queued investigations 
     await automation.set(user.id, workspace.id, false);
     assert.equal((await new WorkspaceAutomationService(p).set(user.id, workspace.id, false)).automationEnabled, false);
     assert.deepEqual(await detection.listEnabled(), []);
+    assert.deepEqual((await detection.listEnabled(undefined, { workspaceId: workspace.id, projectId: null })).map(s => s.id), [source.id]);
+    assert.deepEqual(await detection.listEnabled(undefined, { workspaceId: randomUUID(), projectId: null }), []);
     assert.equal(await detection.renew(source.id, "consumer"), false);
     assert.equal(await detection.claim(source.id, "group", "new-consumer"), false);
     assert.equal(await investigations.canContinueInvestigation(job.taskId), true);
