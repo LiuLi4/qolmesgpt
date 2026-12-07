@@ -3,6 +3,7 @@ import { Prisma, type PrismaClient } from "../generated/prisma/client.js";
 import { decryptSecret, redact, type KeyProvider } from "@qolmesgpt/security";
 import { parseEncryptedSecret } from "../integrations/gitlab/types.js";
 import { classifySlsError, createSlsClassifier, parseSlsErrorRules, type SlsErrorRules } from "../integrations/sls/classifier.js";
+import { attachErrorEvent, moveTaskEvidence } from "./error-tasks.js";
 import { failuresForReceipt, linkedBillingTaskIds } from "./billing-incident.js";
 import { billingSummary, businessFields, scheduledBill, aggregationIdentity, REQUEST_WINDOW_MS, AGGREGATION_DELAY_MS } from "./aggregation.js";
 
@@ -153,7 +154,7 @@ async function joinBillingTasks(tx: Prisma.TransactionClient, scope: Scope, ids:
   }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, createdAt: true, status: true } });
   if (!primary || !others.length) return primary ?? null;
   const retired = others.map(task => task.id);
-  await tx.errorEvent.updateMany({ where: { taskId: { in: retired } }, data: { taskId: primary.id } });
+  await moveTaskEvidence(tx, retired, primary.id);
   await tx.outboxMessage.deleteMany({ where: { aggregateId: { in: retired }, eventType: "InvestigationRequested" } });
   await tx.investigationTask.updateMany({ where: { OR: [{ id: { in: retired } }, { mergedIntoTaskId: { in: retired } }] },
     data: { status: "CLOSED", mergedIntoTaskId: primary.id } });
@@ -336,7 +337,7 @@ export class PrismaSlsDetectionStore {
         const linked = scheduledBill(business) ? await joinBillingTasks(tx, source, await linkedBillingTaskIds(tx, event)) : null;
         const candidate = linked ?? await findGroup(tx, source, event, sourceDate);
         if (candidate) {
-          await tx.errorEvent.update({ where: { id: event.id }, data: { taskId: candidate.id } });
+          await attachErrorEvent(tx, candidate.id, event);
           await refreshGroup(tx, candidate);
           return 0;
         }
@@ -344,7 +345,7 @@ export class PrismaSlsDetectionStore {
           projectId: source.projectId, workspaceId: source.workspaceId ?? null, errorEventId: event.id,
           status: "INVESTIGATION_PENDING", priority: "HIGH", firstSeenAt: sourceDate, lastSeenAt: sourceDate,
         } });
-        await tx.errorEvent.update({ where: { id: event.id }, data: { taskId: task.id } });
+        await attachErrorEvent(tx, task.id, event);
         await enqueue(tx, task.id, new Date(Date.now() + AGGREGATION_DELAY_MS));
         return 1;
       }, { timeout: 30_000 });
@@ -387,7 +388,7 @@ export class PrismaSlsDetectionStore {
         const anchor = await tx.errorEvent.findUniqueOrThrow({ where: { id: current.errorEventId } });
         const candidate = await findGroup(tx, task, anchor, anchor.sourceTimestamp, task.id);
         if (!candidate || candidate.createdAt > current.createdAt) return 0;
-        await tx.errorEvent.updateMany({ where: { taskId: task.id }, data: { taskId: candidate.id } });
+        await moveTaskEvidence(tx, [task.id], candidate.id);
         await tx.outboxMessage.deleteMany({ where: { aggregateId: task.id, eventType: "InvestigationRequested" } });
         await tx.investigationTask.update({ where: { id: task.id }, data: { mergedIntoTaskId: candidate.id, status: "CLOSED" } });
         await refreshGroup(tx, candidate);

@@ -130,6 +130,13 @@ button[aria-pressed="true"] { border-color: var(--accent-border); background: va
 .task-list { container-type: inline-size; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 .task-list ul { list-style: none; margin: 0; padding: 0; }
 .task-list li + li { border-top: 1px solid var(--border); }
+.error-task-group { margin: 0 16px 12px 28px; padding-left: 12px; border-left: 2px solid var(--border); }
+.error-task-group small,.error-task-link span { color: var(--muted); font-size: 12px; }
+.error-task-link { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; padding: 7px 0; text-align: left; border: 0; background: transparent; color: var(--accent); cursor: pointer; }
+.error-task-link strong,#error-task-heading { overflow-wrap: anywhere; }
+.error-task-link span { flex-shrink: 0; }
+#error-task-dialog { max-height: 85vh; overflow: auto; }
+#error-task-body pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-row, .task-columns {
   display: grid; grid-template-columns: minmax(0,1fr) 64px 120px 145px;
   align-items: center; gap: 12px; padding: 12px 16px;

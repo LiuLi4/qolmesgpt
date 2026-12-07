@@ -80,6 +80,7 @@ ${workspaceRail}
 <section class="view" id="approvals"><div class="card"><div class="section-title"><h3>审批与修复</h3><span>单人审批 · Group Developer+</span></div><div class="notice">修复 Worker 只会在人工审批后运行。执行结果会回写任务卡片，并创建 GitLab Merge Request。</div><div id="approval-list" style="margin-top:16px"></div></div></section>
 </main></div>
 
+<dialog id="error-task-dialog" class="task-detail-dialog" aria-labelledby="error-task-heading"><div class="section-title"><h3 id="error-task-heading">报错子任务</h3><button class="button" id="close-error-task" type="button">关闭</button></div><div id="error-task-body"></div></dialog>
 <div class="toast" id="toast" role="status"></div>
 <script>
 (function(){
@@ -162,8 +163,47 @@ function renderTaskRow(task){
     '<span class="task-subject"><strong title="'+esc(task.title)+'">'+esc(task.title)+'</strong><small title="'+esc(origin)+'">'+esc(origin)+'</small></span>'+
     '<span class="status" data-state="'+esc(task.status)+'">'+esc(task.statusLabel)+'</span>'+
     '<span class="task-counts">'+esc(task.occurrenceCount||1)+' 条日志 · '+esc(task.requestCount||1)+' 次请求</span>'+
-    '<span class="task-time">'+esc(lastSeen)+'</span></button></li>';
+    '<span class="task-time">'+esc(lastSeen)+'</span></button>'+renderErrorTasks(task)+'</li>';
 }
+function errorTaskButton(parentId, child){
+ return '<button class="error-task-link" type="button" data-parent="'+esc(parentId)+'" data-error-task="'+esc(child.id)+'" aria-haspopup="dialog"><strong>'+esc(child.title)+'</strong><span>'+esc(child._count.events)+' 条日志</span></button>';
+}
+function renderErrorTasks(task){
+ if(!task.errorTaskCount)return '';
+ var items=task.errorTasks.map(function(child){return '<li>'+errorTaskButton(task.id,child)+'</li>'}).join('');
+ var more=task.errorTaskCount>task.errorTasks.length?'<button class="button" type="button" data-parent="'+esc(task.id)+'" data-error-page="1">更多子任务</button>':'';
+ return '<div class="error-task-group"><small>报错子任务 · '+esc(task.errorTaskCount)+'</small><ul>'+items+'</ul>'+more+'</div>';
+}
+var errorTaskRequest=0;
+async function openErrorTask(button){
+ var dialog=document.getElementById('error-task-dialog'),body=document.getElementById('error-task-body');
+ var heading=document.getElementById('error-task-heading'),parent=button.dataset.parent,id=button.dataset.errorTask;
+ var page=Number(button.dataset.errorPage||0),request=++errorTaskRequest;
+ heading.textContent='报错子任务';body.textContent='正在读取…';if(!dialog.open)dialog.showModal();
+ try{
+  var url='/api/tasks/'+encodeURIComponent(parent)+'/errors'+(id?'/'+encodeURIComponent(id):'?page='+page);
+  var response=await fetch(url),data=await response.json();
+  if(!dialog.open||request!==errorTaskRequest)return;
+  if(!response.ok)throw new Error(data.message||'读取失败');
+  if(!id){
+   body.innerHTML=data.items.map(function(child){return errorTaskButton(parent,child)}).join('')+
+    [page>0?['上一页',page-1]:null,data.hasMore?['下一页',page+1]:null].filter(Boolean).map(function(p){return '<button class="button" type="button" data-parent="'+esc(parent)+'" data-error-page="'+p[1]+'">'+p[0]+'</button>'}).join('');
+   return;
+  }
+  heading.textContent=data.title;
+  var details=data.billingDetails.map(function(item){return '<li>'+esc(item.date)+' · 商户 '+esc(item.merchant)+(item.tenant?' · 租户 '+esc(item.tenant):'')+' · '+item.occurrences+' 次</li>'}).join('');
+  body.innerHTML='<p>子任务 ID · '+esc(data.id)+'</p><p>联合调查 · '+esc(data.statusLabel)+' · '+data._count.events+' 条日志</p>'+
+    (details?'<h4>业务明细'+(data._count.events>100?'（最近 100 条日志）':'')+'</h4><ul>'+details+'</ul>':'')+
+    '<h4>原始日志（'+data.events.length+' 条）</h4><pre></pre>';
+  body.querySelector('pre').textContent=JSON.stringify(data.events,null,2);
+ }catch(error){if(dialog.open&&request===errorTaskRequest)body.textContent=error.message}
+}
+function handleErrorTaskClick(event){
+ var button=event.target.closest('[data-error-task],[data-error-page]');if(button)openErrorTask(button);
+}
+document.getElementById('task-list').addEventListener('click',handleErrorTaskClick);
+document.getElementById('error-task-body').addEventListener('click',handleErrorTaskClick);
+document.getElementById('close-error-task').addEventListener('click',function(){document.getElementById('error-task-dialog').close()});
 function taskOrigin(task,includeId){
   var stream=task.triggerSourceName||task.triggerSourceId||'未记录';
   if(includeId&&task.triggerSourceName&&task.triggerSourceId)stream+=' ('+task.triggerSourceId+')';
@@ -278,7 +318,7 @@ nameForm.addEventListener('submit',async function(event){
     refreshState();
   }catch(error){if(editor===nameEditor){editor.saving=false;showNameEditor();nameError.textContent=error.message;nameInput.focus()}}
 });
-function switchWorkspace(id){if(historyBusy)return;moveSourcePanel(false);activeWorkspaceId=id;monitorSourceId='';try{localStorage.setItem('qolmesgpt-workspace',id)}catch{}if(document.getElementById('task-detail').open)document.getElementById('task-detail').close();document.getElementById('history-panel').hidden=true;if(location.hash==='#approvals')setView('projects');workspaceDesigner.showCreate(false);render(currentState,id);var selected=groupWorkspaces.find(function(item){return item.id===id});if(selected){var feedback=document.getElementById('workspace-opened-feedback');feedback.textContent='已打开 Workspace 详情：'+workspaceLabel(selected);feedback.hidden=false}refreshState()}
+function switchWorkspace(id){if(historyBusy)return;if(document.getElementById('error-task-dialog').open)document.getElementById('error-task-dialog').close();moveSourcePanel(false);activeWorkspaceId=id;monitorSourceId='';try{localStorage.setItem('qolmesgpt-workspace',id)}catch{}if(document.getElementById('task-detail').open)document.getElementById('task-detail').close();document.getElementById('history-panel').hidden=true;if(location.hash==='#approvals')setView('projects');workspaceDesigner.showCreate(false);render(currentState,id);var selected=groupWorkspaces.find(function(item){return item.id===id});if(selected){var feedback=document.getElementById('workspace-opened-feedback');feedback.textContent='已打开 Workspace 详情：'+workspaceLabel(selected);feedback.hidden=false}refreshState()}
 document.getElementById('active-workspace').addEventListener('change',function(){switchWorkspace(this.value)});
 document.getElementById('automation-toggle').addEventListener('click',async function(){
 if(automationBusy||!activeWorkspaceId)return;var workspace=groupWorkspaces.find(function(item){return item.id===activeWorkspaceId});if(!workspace)return;var workspaceId=workspace.id;automationBusy=true;render(currentState);

@@ -105,16 +105,29 @@ test("request grouping, fingerprint windows, concurrency, approvals and investig
     const taskFor = async (pos: string) => (await p.errorEvent.findFirstOrThrow({ where: { sourcePositionKey: pos } })).taskId;
     assert.equal(await taskFor("previous-day"), await taskFor("next-day"));
     assert.notEqual(await taskFor("next-day"), await taskFor("refund"));
+    const sibling = scheduled("sibling-empty", "606", "2026-12-04", "EMPTY", 50000);
+    assert.equal(await store.persist(source, [sibling]), 1);
+    assert.notEqual(await taskFor("sibling-empty"), await taskFor("previous-day"));
     await store.persist(source, [receipt, receipt]);
     const primary = await taskFor("refund");
     assert.equal(await taskFor("previous-day"), primary);
     assert.equal(await taskFor("receipt"), null);
-    assert.equal((await p.investigationTask.findUniqueOrThrow({ where: { id: primary! } })).occurrenceCount, 3);
+    assert.equal((await p.investigationTask.findUniqueOrThrow({ where: { id: primary! } })).occurrenceCount, 4);
     await store.persist(source, [scheduled("late", "404", "2026-12-04", "LATE", 50000)]);
     assert.equal(await taskFor("late"), primary);
     await store.persist(source, [scheduled("another-round", "505", "2026-12-04", "OTHER", 50100), scheduled("gap", "202", "2026-12-06", "EMPTY", 90000)]);
     assert.notEqual(await taskFor("another-round"), primary);
     assert.notEqual(await taskFor("gap"), primary);
+    const sameCode = scheduled("other-merchant-empty", "606", "2026-12-04", "EMPTY", 50000);
+    assert.equal(await store.persist(source, [sameCode, sameCode]), 0);
+    const children = await p.investigationErrorTask.findMany({ where: { taskId: primary! }, orderBy: { title: "asc" },
+      select: { title: true, id: true, _count: { select: { events: true } } } });
+    assert.deepEqual(children.map(c => [c.title, c._count.events]), [["EMPTY", 4], ["LATE", 1], ["REFUND", 1]]);
+    assert.equal((await p.errorEvent.findFirstOrThrow({ where: { sourcePositionKey: "previous-day" } })).errorTaskId, children[0]!.id);
+    assert.equal((await p.errorEvent.findFirstOrThrow({ where: { sourcePositionKey: "sibling-empty" } })).errorTaskId, children[0]!.id);
+    assert.equal((await p.errorEvent.findFirstOrThrow({ where: { sourcePositionKey: "receipt" } })).errorTaskId, null);
+    assert.notEqual((await p.errorEvent.findFirstOrThrow({ where: { sourcePositionKey: "gap" } })).errorTaskId, children[0]!.id);
+
   } finally { await db.close(); }
 });
 
