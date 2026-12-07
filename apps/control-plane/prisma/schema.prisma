@@ -269,6 +269,9 @@ model SLSConsumerState {
 }
 
 model ErrorEvent {
+  errorTaskId String? @db.Uuid
+  errorTask InvestigationErrorTask? @relation(fields: [errorTaskId], references: [id], onDelete: SetNull)
+  @@index([errorTaskId, sourceTimestamp])
   workloadKey String?
   legacySourceOriginProjectId String? @db.Uuid
   @@index([dataSourceConnectionId, workloadKey])
@@ -292,6 +295,7 @@ model ErrorEvent {
   @@unique([dataSourceConnectionId, sourcePositionKey])
   @@index([dataSourceConnectionId, sourceTimestamp])
   @@index([fingerprint])
+  @@index([taskId, createdAt, id])
   @@index([taskId, sourceTimestamp])
   @@index([correlationKey])
 }
@@ -320,11 +324,25 @@ model InvestigationTask {
   events                  ErrorEvent[]            @relation("GroupedEvidence")
   approvals               Approval[]
   repairRuns              RepairRun[]
+  errorTasks              InvestigationErrorTask[]
   outboxMessages          OutboxMessage[]
 
   @@index([projectId, status, createdAt])
   @@index([workspaceId, status, createdAt])
   @@index([workspaceId, lastSeenAt])
+  @@index([updatedAt, id])
+  @@index([mergedIntoTaskId])
+}
+
+model InvestigationErrorTask {
+  id        String @id @default(uuid()) @db.Uuid
+  taskId    String @db.Uuid
+  groupKey  String
+  title     String @db.VarChar(200)
+  task      InvestigationTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  events    ErrorEvent[]
+
+  @@unique([taskId, groupKey])
 }
 
 model Approval {

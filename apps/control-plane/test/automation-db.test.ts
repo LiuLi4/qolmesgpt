@@ -7,7 +7,7 @@ import { PrismaSlsDetectionStore } from "../dist/detection/prisma.js";
 import { PrismaInvestigationStore } from "../dist/investigation/prisma.js";
 import { WorkspaceAutomationService } from "../dist/workspace/automation.js";
 
-test("workspace pause fences consumers and investigation claims, persists, and resumes without losing evidence or checkpoints", { skip: !process.env.DATABASE_URL }, async () => {
+test("pausing ingestion fences consumers while active and queued investigations keep running", { skip: !process.env.DATABASE_URL }, async () => {
   const db = await isolatedDatabase(process.env.DATABASE_URL!);
   const p = db.prisma;
   try {
@@ -33,22 +33,28 @@ test("workspace pause fences consumers and investigation claims, persists, and r
     await automation.set(user.id, workspace.id, false);
     assert.equal((await new WorkspaceAutomationService(p).set(user.id, workspace.id, false)).automationEnabled, false);
     assert.deepEqual(await detection.listEnabled(), []);
+    assert.deepEqual((await detection.listEnabled(undefined, { workspaceId: workspace.id, projectId: null })).map(s => s.id), [source.id]);
+    assert.deepEqual(await detection.listEnabled(undefined, { workspaceId: randomUUID(), projectId: null }), []);
     assert.equal(await detection.renew(source.id, "consumer"), false);
     assert.equal(await detection.claim(source.id, "group", "new-consumer"), false);
-    assert.equal(await investigations.isAutomationEnabled(job.taskId), false);
+    assert.equal(await investigations.canContinueInvestigation(job.taskId), true);
     assert.equal(await investigations.claim("new-analyst", new Date(Date.now() + 120000)), null);
     const state = await p.sLSConsumerState.findUniqueOrThrow({ where: { connectionId: source.id } });
     assert.deepEqual(state.checkpointSummary, { lastCheckpoint: "saved-cursor", logsConsumed: 1 });
     assert.equal(state.status, "STOPPED");
-    assert.equal((await p.investigationTask.findUniqueOrThrow({ where: { id: job.taskId } })).status, "INVESTIGATION_PENDING");
+    assert.equal((await p.investigationTask.findUniqueOrThrow({ where: { id: job.taskId } })).status, "INVESTIGATING");
     assert.equal(await p.errorEvent.count(), 1);
-    await assert.rejects(investigations.complete(job.outboxId, "analyst", { summary: "s", rootCause: "r", codeContext: [], proposedFix: "p", confidence: "low" }, job.evidenceVersion), /lease lost/);
+    await investigations.complete(job.outboxId, "analyst", { summary: "s", rootCause: "r", codeContext: [], proposedFix: "p", confidence: "low" }, job.evidenceVersion);
+    assert.equal((await p.investigationTask.findUniqueOrThrow({where:{id:job.taskId}})).status,"AWAITING_APPROVAL");
+    await investigations.retry(job.taskId);
+    const queued = await investigations.claim("new-analyst");
+    assert.equal(queued?.taskId, job.taskId);
+    assert.equal(queued?.attempts, 1);
+    assert.equal(await investigations.recordOrigin(queued!, "new-analyst", null), null);
+    assert.equal((await p.investigationTask.findUniqueOrThrow({where:{id:job.taskId}})).status,"PENDING_IDENTIFICATION");
     await automation.set(user.id, workspace.id, true);
     assert.equal((await detection.listEnabled()).length, 1);
     assert.equal((await p.dataSourceConnection.findUniqueOrThrow({ where: { id: source.id } })).enabledAt?.getTime(), source.enabledAt?.getTime());
     assert.equal(await detection.claim(source.id, "group", "new-consumer"), true);
-    const resumed = await investigations.claim("new-analyst", new Date(Date.now() + 120000));
-    assert.equal(resumed?.taskId, job.taskId);
-    assert.equal(resumed?.attempts, 1);
   } finally { await db.close(); }
 });

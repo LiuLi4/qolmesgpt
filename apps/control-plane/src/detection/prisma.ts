@@ -3,7 +3,9 @@ import { Prisma, type PrismaClient } from "../generated/prisma/client.js";
 import { decryptSecret, redact, type KeyProvider } from "@qolmesgpt/security";
 import { parseEncryptedSecret } from "../integrations/gitlab/types.js";
 import { classifySlsError, createSlsClassifier, parseSlsErrorRules, type SlsErrorRules } from "../integrations/sls/classifier.js";
-import { aggregationIdentity, REQUEST_WINDOW_MS, AGGREGATION_DELAY_MS } from "./aggregation.js";
+import { attachErrorEvent, moveTaskEvidence } from "./error-tasks.js";
+import { failuresForReceipt, linkedBillingTaskIds } from "./billing-incident.js";
+import { billingSummary, businessFields, scheduledBill, aggregationIdentity, REQUEST_WINDOW_MS, AGGREGATION_DELAY_MS } from "./aggregation.js";
 
 import { cachedWorkloadOrigin, workloadIdentity } from "../investigation/workload-origin.js";
 
@@ -100,7 +102,7 @@ async function findGroup(tx: Prisma.TransactionClient, scope: Scope, identity: {
     approvals: { none: {} }, repairRuns: { none: {} },
   };
   for (const mode of ["request", "fingerprint"] as const) {
-    if (mode === "request" && !identity.correlationKey) continue;
+    if (mode === "request" && (!identity.correlationKey || identity.fingerprint.startsWith("business:"))) continue;
     const distributedTrace = mode === "request" && Boolean(identity.correlationKey?.startsWith("trace:"));
     const unknownOrigin = scope.workspaceId && !identity.originProjectId;
     if (unknownOrigin && !identity.workloadKey && !distributedTrace) continue;
@@ -110,7 +112,7 @@ async function findGroup(tx: Prisma.TransactionClient, scope: Scope, identity: {
     const group = await tx.investigationTask.findFirst({ where: {
       ...base,
       // Cross-repository traces may explain propagation. Fingerprints alone must retain the original reporting repository.
-      errorEvent: reportingScope,
+      errorEvent: { ...reportingScope, ...(mode === "request" ? { NOT: { fingerprint: { startsWith: "business:" } } } : {}) },
       ...(mode === "request" ? {
         firstSeenAt: { gte: new Date(timestamp.getTime() - REQUEST_WINDOW_MS) },
         lastSeenAt: { lte: new Date(timestamp.getTime() + REQUEST_WINDOW_MS) },
@@ -141,6 +143,23 @@ async function refreshGroup(tx: Prisma.TransactionClient, group: Group): Promise
   const availableAt = new Date(Math.min(Date.now() + AGGREGATION_DELAY_MS, group.createdAt.getTime() + 60_000));
   if (reopen) await enqueue(tx, group.id, availableAt);
   else await tx.outboxMessage.updateMany({ where: { aggregateId: group.id, eventType: "InvestigationRequested", claimedAt: null }, data: { availableAt } });
+}
+
+async function joinBillingTasks(tx: Prisma.TransactionClient, scope: Scope, ids: string[]) {
+  if (!ids.length) return null;
+  await tx.$queryRaw(Prisma.sql`SELECT id FROM "InvestigationTask" WHERE id::text IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
+  const [primary, ...others] = await tx.investigationTask.findMany({ where: {
+    workspaceId: scope.workspaceId ?? null, ...(scope.workspaceId ? {} : { projectId: scope.projectId }), id: { in: ids }, mergedIntoTaskId: null,
+    status: { in: ["INVESTIGATION_PENDING", "INVESTIGATING", "AWAITING_APPROVAL"] }, approvals: { none: {} }, repairRuns: { none: {} },
+  }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true, createdAt: true, status: true } });
+  if (!primary || !others.length) return primary ?? null;
+  const retired = others.map(task => task.id);
+  await moveTaskEvidence(tx, retired, primary.id);
+  await tx.outboxMessage.deleteMany({ where: { aggregateId: { in: retired }, eventType: "InvestigationRequested" } });
+  await tx.investigationTask.updateMany({ where: { OR: [{ id: { in: retired } }, { mergedIntoTaskId: { in: retired } }] },
+    data: { status: "CLOSED", mergedIntoTaskId: primary.id } });
+  await refreshGroup(tx, primary);
+  return { ...primary, status: primary.status === "AWAITING_APPROVAL" ? "INVESTIGATION_PENDING" : primary.status };
 }
 
 const eligibleSource: Prisma.DataSourceConnectionWhereInput = {
@@ -190,7 +209,7 @@ export class PrismaSlsDetectionStore {
 
   async listEnabled(connectionId?: string, scope?: InvestigationSourceScope, preferredProjects: readonly string[] = []): Promise<EnabledSlsSource[]> {
     const where: Prisma.DataSourceConnectionWhereInput = {
-      ...eligibleSource, type: "ALIYUN_SLS",
+      ...(scope ? { status: "ENABLED" as const, streamKey: { not: null } } : eligibleSource), type: "ALIYUN_SLS",
       ...(scope ? { workspaceId: scope.workspaceId ?? null, ...(scope.workspaceId ? {} : { projectId: scope.projectId }) } : {}),
       ...(scope?.localOwnerIds?.length ? { OR: [
         ...(scope.triggerSourceId ? [{ id: scope.triggerSourceId }] : []),
@@ -241,6 +260,7 @@ export class PrismaSlsDetectionStore {
         });
       } catch {
         scope?.onUnavailable?.(connection.id);
+        if (scope) continue; // Historical queries do not change the live consumer state.
         await this.prisma.sLSConsumerState.upsert({
           where: { connectionId: connection.id },
           create: { connectionId: connection.id, consumerGroup: `qolmesgpt-${connection.id}`, status: "FAILED", checkpointSummary: { lagging: true, errorCode: "INVALID_CREDENTIAL_CONFIG" } },
@@ -255,7 +275,7 @@ export class PrismaSlsDetectionStore {
     if (workerId && !(await this.renew(source.id, workerId))) throw new Error("SLS worker lost its connection lease");
     const classify = source.errorRules ? createSlsClassifier(source.errorRules) : classifySlsError;
     const matches = [...new Map(logs
-      .filter(({ record }) => classify(record).isError)
+      .filter(({ record }) => classify(record).isError || billingSummary(businessFields(record)))
       .map((log) => [requiredString(log.sourcePositionKey, "source position"), log])).values()];
     if (!matches.length) return 0;
     let created = 0;
@@ -292,6 +312,8 @@ export class PrismaSlsDetectionStore {
         if (existing.length) return 0;
         const sourceDate = sourceTimestamp(log.record);
         const identity = aggregationIdentity(log.record);
+        const business = businessFields(log.record);
+        if (billingSummary(business)) identity.fingerprint = "billing-summary:" + identity.fingerprint;
         const logEvidenceJson = evidence(log.record, [source.accessKeyId ?? "", source.accessKeySecret ?? "", source.securityToken ?? ""]);
         const workloadKey = actual.workspaceId ? workloadIdentity(logEvidenceJson) : null;
         const originProjectId = actual.workspaceId && workloadKey ? await cachedWorkloadOrigin(tx, actual.workspaceId, source.id, logEvidenceJson) : null;
@@ -300,9 +322,22 @@ export class PrismaSlsDetectionStore {
           logEvidenceJson,
           ...identity,
         } });
-        const candidate = await findGroup(tx, source, event, sourceDate);
+        if (billingSummary(business)) {
+          const groups = new Map<string, Set<string>>();
+          for (const failure of await failuresForReceipt(tx, event)) {
+            const check = businessFields(object(failure.logEvidenceJson));
+            const key = JSON.stringify([failure.originProjectId ?? failure.workloadKey, check.tenant, check.environment]);
+            const ids = groups.get(key) ?? new Set<string>();
+            ids.add(failure.taskId!);
+            groups.set(key, ids);
+          }
+          for (const ids of groups.values()) if (ids.size > 1) await joinBillingTasks(tx, source, [...ids]);
+          return 0;
+        }
+        const linked = scheduledBill(business) ? await joinBillingTasks(tx, source, await linkedBillingTaskIds(tx, event)) : null;
+        const candidate = linked ?? await findGroup(tx, source, event, sourceDate);
         if (candidate) {
-          await tx.errorEvent.update({ where: { id: event.id }, data: { taskId: candidate.id } });
+          await attachErrorEvent(tx, candidate.id, event);
           await refreshGroup(tx, candidate);
           return 0;
         }
@@ -310,12 +345,27 @@ export class PrismaSlsDetectionStore {
           projectId: source.projectId, workspaceId: source.workspaceId ?? null, errorEventId: event.id,
           status: "INVESTIGATION_PENDING", priority: "HIGH", firstSeenAt: sourceDate, lastSeenAt: sourceDate,
         } });
-        await tx.errorEvent.update({ where: { id: event.id }, data: { taskId: task.id } });
+        await attachErrorEvent(tx, task.id, event);
         await enqueue(tx, task.id, new Date(Date.now() + AGGREGATION_DELAY_MS));
         return 1;
       }, { timeout: 30_000 });
     }
     return created;
+  }
+
+  /** Reapply business links to an explicitly selected set of historical investigations. */
+  async reconcileBillingTasks(workspaceId: string, taskIds: readonly string[]) {
+    const scope = { workspaceId, projectId: null };
+    const allowed = new Set(taskIds);
+    return this.prisma.$transaction(async tx => {
+      await lockScope(tx, scope);
+      const events = await tx.errorEvent.findMany({ where: { taskId: { in: [...allowed] }, groupedTask: { workspaceId } } });
+      for (const event of events) {
+        const ids = await linkedBillingTaskIds(tx, event);
+        await joinBillingTasks(tx, scope, ids.filter(id => allowed.has(id)));
+      }
+      return tx.investigationTask.findMany({ where: { workspaceId, id: { in: [...allowed] }, mergedIntoTaskId: null }, select: { id: true, occurrenceCount: true } });
+    }, { timeout: 30000 });
   }
 
   /** Reconcile duplicates without deleting evidence; historical completed investigations require explicit opt-in. */
@@ -338,7 +388,7 @@ export class PrismaSlsDetectionStore {
         const anchor = await tx.errorEvent.findUniqueOrThrow({ where: { id: current.errorEventId } });
         const candidate = await findGroup(tx, task, anchor, anchor.sourceTimestamp, task.id);
         if (!candidate || candidate.createdAt > current.createdAt) return 0;
-        await tx.errorEvent.updateMany({ where: { taskId: task.id }, data: { taskId: candidate.id } });
+        await moveTaskEvidence(tx, [task.id], candidate.id);
         await tx.outboxMessage.deleteMany({ where: { aggregateId: task.id, eventType: "InvestigationRequested" } });
         await tx.investigationTask.update({ where: { id: task.id }, data: { mergedIntoTaskId: candidate.id, status: "CLOSED" } });
         await refreshGroup(tx, candidate);

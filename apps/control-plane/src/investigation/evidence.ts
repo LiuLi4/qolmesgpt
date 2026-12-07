@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { correlationIdentity, logFields } from "../detection/aggregation.js";
+import { businessFields, correlationIdentity, logFields, runCorrelation } from "../detection/aggregation.js";
 import { Prisma } from "../generated/prisma/client.js";
 
 export interface EvidenceSummary {
@@ -36,7 +36,7 @@ export function evidenceCorrelation(value: unknown) {
   });
 }
 export function requestKey(value: unknown): string {
-  return evidenceCorrelation(value).correlationKey ?? String(object(value).eventId ?? "");
+  return evidenceCorrelation(value).correlationKey ?? runCorrelation(businessFields(evidenceFields(value))) ?? String(object(value).eventId ?? "");
 }
 function recordedTime(value: unknown, f = evidenceFields(value)): string {
   const e = object(value);

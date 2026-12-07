@@ -1,7 +1,7 @@
 import { isTaskFilter, taskFilters, type TaskFilter } from "./task-filters.js";
 import { handleWorkspaceLogSources } from "./workspace-log-sources.js";
 import { logSourceName } from "./shared-sources.js";
-import { defaultSlsErrorRules, SlsRequestError, WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
+import { billingDetails, defaultSlsErrorRules, SlsRequestError, WorkspaceRepositoryService } from "@qolmesgpt/control-plane";
 import { WorkspaceAutomationService } from "@qolmesgpt/control-plane";
 import { PrismaInvestigationStore } from "@qolmesgpt/control-plane";
 import { backfillSls, AliyunSlsConsumerProtocol } from "@qolmesgpt/workers";
@@ -91,18 +91,21 @@ function identificationReason(task: { status: string; investigationResultJson: u
   return task.status === "PENDING_IDENTIFICATION" && typeof result?.identificationReason === "string" ? result.identificationReason : null;
 }
 
+const errorTaskSelect = { id: true, title: true, _count: { select: { events: true } } } as const;
+const errorTaskPageSize = 20;
+
 async function listTasks(runtime: Awaited<ReturnType<typeof getWebRuntime>>, workspaceId?: string, filter?: TaskFilter) {
   const tasks = await runtime.prisma.investigationTask.findMany({
     where: { mergedIntoTaskId: null, ...(filter ? { status: { in: [...taskFilters[filter].statuses] } } : {}), ...(workspaceId ? { workspaceId } : {}), OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
     orderBy: [{ lastSeenAt: "desc" }, { id: "desc" }],
     take: 100,
-    include: { project: { select: { id: true, pathWithNamespace: true } }, workspace: { select: { displayName: true, group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { id: true, pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, approvedAt: true }, take: 1 } },
+    include: { errorTasks: { select: errorTaskSelect, orderBy: [{ title: "asc" }, { id: "asc" }], take: errorTaskPageSize }, _count: { select: { errorTasks: true } }, project: { select: { id: true, pathWithNamespace: true } }, workspace: { select: { displayName: true, group: { select: { fullPath: true } } } }, repositories: { select: { project: { select: { id: true, pathWithNamespace: true } } } }, errorEvent: { select: eventOriginSelect }, approvals: { select: { decision: true, approvedAt: true }, take: 1 } },
   });
   return tasks.map((task) => {
     const approval = task.approvals[0];
     return {
       id: task.id,
-      workspaceId: task.workspaceId,
+      workspaceId: task.workspaceId, errorTasks: task.errorTasks, errorTaskCount: task._count.errorTasks,
       occurrenceCount: task.occurrenceCount, requestCount: task.requestCount,
       firstSeenAt: task.firstSeenAt, lastSeenAt: task.lastSeenAt,
       investigation: task.investigationResultJson,
@@ -115,6 +118,7 @@ async function listTasks(runtime: Awaited<ReturnType<typeof getWebRuntime>>, wor
       repositories: task.repositories.map(({ project }) => project.pathWithNamespace),
       title: (() => {
         const log = (task.errorEvent.logEvidenceJson ?? {}) as Record<string, unknown>;
+        if (billingDetails([log]).length) return "支付宝账单自动交付异常";
         const content = typeof log.content === "object" && log.content ? log.content as Record<string, unknown> : {};
         return String(log.msg ?? log.message ?? content.msg ?? content.message ?? "日志错误，需要调查").slice(0, 300);
       })(),
@@ -165,7 +169,7 @@ async function statePayload(workspaceId?: string, filter?: TaskFilter) {
   }));
   const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const errorCount = await runtime.prisma.errorEvent.count({ where: {
-    sourceTimestamp: { gte: cutoff },
+    sourceTimestamp: { gte: cutoff }, NOT: { fingerprint: { startsWith: "billing-summary:" } },
     dataSourceConnection: { ...(workspaceId ? { workspaceId } : {}), workspace: { group: { connection: { userId: runtime.userId } } } },
   } });
   const overview = workspaceId ? {
@@ -302,7 +306,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const body = await readBody(req);
       if (typeof body.enabled !== "boolean") { sendJson(res, 400, { message: "enabled must be a boolean" }); return; }
       const result = await new WorkspaceAutomationService(runtime.prisma).set(runtime.userId, decodeURIComponent(automationPath[1]!), body.enabled);
-      sendJson(res, 200, { ok: true, ...result, message: result.automationEnabled ? "AI 自动读取日志与调查已启用，将从原消费位置继续。" : "已暂停当前 Workspace 的自动日志读取与 AI 调查。" });
+      sendJson(res, 200, { ok: true, ...result, message: result.automationEnabled ? "自动读取日志已启用，将从原消费位置继续。" : "自动读取日志已暂停，已有调查任务会继续分析。" });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/sls/backfill") {
@@ -326,6 +330,33 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         const message = errorMessage(error);
         throw new Error(message.startsWith("Historical") || message.startsWith("Invalid historical") ? message : "历史日志补查失败，请检查 SLS 权限和时间范围；已生成任务会保留，重试会去重。");
       }
+      return;
+    }
+    const errorTaskRoute = req.method === "GET" && url.pathname.match(/^\/api\/tasks\/([\da-f-]{36})\/errors(?:\/([\da-f-]{36}))?$/i);
+    if (errorTaskRoute) {
+      const runtime = await getWebRuntime();
+      const parent = await runtime.prisma.investigationTask.findFirst({
+        where: { id: errorTaskRoute[1], mergedIntoTaskId: null, OR: [{ project: { createdByUserId: runtime.userId } }, { workspace: { group: { connection: { userId: runtime.userId } } } }] },
+        select: { id: true, status: true, approvals: { where: { decision: "APPROVED" }, take: 1, select: { id: true } }, _count: { select: { errorTasks: true } } },
+      });
+      if (!parent) { sendJson(res, 404, { message: "调查任务不存在" }); return; }
+      if (!errorTaskRoute[2]) {
+        const page = Number(url.searchParams.get("page") ?? 0);
+        if (!Number.isSafeInteger(page) || page < 0 || page > Math.ceil(parent._count.errorTasks / errorTaskPageSize)) {
+          sendJson(res, 400, { message: "页码无效" }); return;
+        }
+        const items = await runtime.prisma.investigationErrorTask.findMany({ where: { taskId: parent.id }, select: errorTaskSelect,
+          orderBy: [{ title: "asc" }, { id: "asc" }], skip: page * errorTaskPageSize, take: errorTaskPageSize });
+        sendJson(res, 200, { items, page, hasMore: (page + 1) * errorTaskPageSize < parent._count.errorTasks }); return;
+      }
+      const child = await runtime.prisma.investigationErrorTask.findFirst({
+        where: { taskId: parent.id, id: errorTaskRoute[2] }, select: { ...errorTaskSelect,
+          events: { where: { taskId: parent.id }, orderBy: [{ sourceTimestamp: "desc" }, { id: "asc" }], take: 100, select: { id: true, sourceTimestamp: true, logEvidenceJson: true } },
+        },
+      });
+      if (!child) { sendJson(res, 404, { message: "报错子任务不存在" }); return; }
+      sendJson(res, 200, { ...child, parentId: parent.id, statusLabel: statusLabel(parent.status, !!parent.approvals.length),
+        billingDetails: billingDetails(child.events.map(e => e.logEvidenceJson)) });
       return;
     }
     const retryInvestigation = req.method === "POST" && url.pathname.match(/^\/api\/tasks\/([^/]+)\/investigate$/);
@@ -355,6 +386,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
         occurrenceCount: task.occurrenceCount, requestCount: task.requestCount,
         firstSeenAt: task.firstSeenAt, lastSeenAt: task.lastSeenAt,
         evidenceVersion: task.evidenceVersion, analyzedVersion: task.analyzedVersion,
+        billingDetails: billingDetails(task.events.map(event => event.logEvidenceJson)),
         groupedLogs: task.events, mergedIntoTaskId: task.mergedIntoTaskId,
         ...taskOrigin(task.errorEvent),
         identificationReason: identificationReason(task),

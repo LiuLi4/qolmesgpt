@@ -315,3 +315,28 @@ test("follow a trace past the first page; skip unavailable pages and report a pa
   assert.ok(stats.contextDiagnostics.some(s => s.includes("60 queries")));
   assert.equal(report.evidenceIncomplete, true);
 });
+
+test("billing investigations follow the embedded run, scheduler context, newly discovered trace and literal error code", async () => {
+  const source = enabledSource("entry-source", "entry");
+  const logged = (msg: string, extra = {}) => ({ __time__: at, namespace: "prod", pod_name: "entry", container_name: "entry", service: "billing", msg, ...extra });
+  const msg = "event=alipay_automatic_delivery run_id=run-2630 merchant_id=101 bill_date=2026-12-04 phase=retry check_status=FAIL error_code=PAYMENT_EMPTY";
+  const anchor = logged(msg);
+  const event = { eventId: "anchor", sourceId: source.id, originProjectId: "entry", timestamp: new Date(at * 1000).toISOString(), log: anchor };
+  const sources = { listEnabled: async () => [source], cachedOrigin: async () => null } as unknown as PrismaSlsDetectionStore;
+  const queries: string[] = [];
+  const adapter = { search: async (_source: unknown, query: string) => {
+    queries.push(query);
+    const records = query === '"run-2630"' ? [logged(msg, { traceId: "found" }), logged(msg.replace("101", "202"), { note: "wrong merchant" })] :
+      query === '"found"' ? [logged("upstream outcome", { traceId: "found" })] :
+      [logged("event=alipay_schedule status=failed phase=retry bill_date=2026-12-04 error_code=AUTOMATIC_DELIVERY_INCOMPLETE")];
+    return { status: "passed", records };
+  } } as unknown as AliyunSlsAdapter;
+  const prepared = await prepareInvestigation({ ...base, errorEvidence: anchor, relatedLogs: [event] }, sources, "/missing", adapter, async repo => ({
+    ...fixedSnapshot(repo), search: async terms => terms.includes("PAYMENT_EMPTY") ? ["internal/check.go:91"] : [],
+  }));
+  assert.deepEqual(queries, ['"run-2630"', '"2026-12-04"', '"found"']);
+  assert.match(JSON.stringify(prepared.relatedLogs), /upstream outcome/);
+  assert.match(JSON.stringify(prepared.relatedLogs), /AUTOMATIC_DELIVERY_INCOMPLETE/);
+  assert.doesNotMatch(JSON.stringify(prepared.relatedLogs), /wrong merchant/);
+  assert.match(JSON.stringify(prepared.repositoryVersions), /internal\/check.go:91/);
+});

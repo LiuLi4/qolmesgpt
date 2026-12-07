@@ -1,3 +1,4 @@
+import { billingSummary, businessFields } from "../../detection/aggregation.js";
 import { SlsRequestError } from "./scope.js";
 import type { SlsLogRecord } from "./types.js";
 
@@ -69,6 +70,9 @@ export function createSlsClassifier(rules: SlsErrorRules) {
   const keywords = phrasePattern(rules.keywords, "i");
   const ignored = phrasePattern(rules.ignorePhrases, "gi");
   return (record: SlsLogRecord): SlsErrorClassification => {
+    const business = businessFields(record);
+    if (billingSummary(business) || (business.event === "alipay_automatic_delivery" && business.check === "PASS" && !business.code))
+      return { isError: false, reason: "none" };
     let content: Record<string, unknown> = {};
     if (typeof record.content === "string") {
       try {
