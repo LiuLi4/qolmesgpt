@@ -543,11 +543,11 @@ test("task detail names the triggering stream, reporting repo, evidence trail an
 });
 
 
-test("task detail distinguishes queued, running and paused investigations", async () => {
+test("task detail reports investigation state independently of log ingestion", async () => {
   for (const [status, automationEnabled, message] of [
     ["INVESTIGATION_PENDING", true, "已排队，等待调查进程领取。"],
     ["INVESTIGATING", true, "调查进程已领取任务，正在调查。"],
-    ["INVESTIGATION_PENDING", false, "自动调查已暂停，恢复后继续排队。"],
+    ["INVESTIGATION_PENDING", false, "已排队，等待调查进程领取。"],
     ["CLOSED", true, "尚无调查结论。"],
   ]) {
     const task = {id:"state-task", workspaceId:"ready", title:"Request failed", status};
@@ -577,7 +577,7 @@ test("the same stream can report a confirmed repository and a separate pending t
   assert.equal(el("retry-investigation").disabled,false);
   el("automation-toggle").click();
   await setImmediate();
-  assert.equal(el("retry-investigation").disabled,true);
+  assert.equal(el("retry-investigation").disabled,false);
 });
 
 test("deleting the selected stream confirms its name, refreshes the monitor and handles the last stream", async () => {

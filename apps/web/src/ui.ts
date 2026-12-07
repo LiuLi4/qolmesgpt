@@ -49,7 +49,7 @@ ${workbenchStyles}
 <nav class="nav" aria-label="主导航">${workbenchNavigation}</nav></aside>
 ${workspaceRail}
 <main class="main"><div class="topbar"><div class="workspace-context"><h1 class="product-name" lang="en">QolmesGPT</h1><div class="context-selectors"><div class="workspace-switcher"><label for="active-workspace">当前 Workspace</label><select id="active-workspace" aria-label="切换 Workspace"><option value="">正在加载…</option></select></div></div><h2 id="page-title">运行总览</h2></div>
-<div class="top-actions"><button class="button ghost" id="close-workspace-setup" hidden>返回 Workspace</button><button class="button automation-toggle" id="automation-toggle" role="switch" aria-checked="false" aria-label="AI 自动读取日志" title="控制当前 Workspace 的所有日志数据源读取与 AI 调查" disabled><span class="switch-track" aria-hidden="true"></span><span id="automation-label">AI 自动读取日志：加载中</span></button><button class="button ghost" id="refresh">${workbenchIcon("refresh")}刷新数据</button></div></div>
+<div class="top-actions"><button class="button ghost" id="close-workspace-setup" hidden>返回 Workspace</button><button class="button automation-toggle" id="automation-toggle" role="switch" aria-checked="false" aria-label="自动读取日志" title="控制当前 Workspace 的自动日志读取。已入队的任务会继续分析。" disabled><span class="switch-track" aria-hidden="true"></span><span id="automation-label">自动读取日志：加载中</span></button><button class="button ghost" id="refresh">${workbenchIcon("refresh")}刷新数据</button></div></div>
 <section class="view active" id="projects"><section class="card workspace-create-page" id="workspace-create-page" hidden aria-labelledby="workspace-create-title">
 <div class="dialog-header"><h2 id="workspace-create-title" tabindex="-1">第一步：连接 GitLab</h2></div>
 <div id="workspace-gitlab-step"><p class="muted dialog-description" id="workspace-create-description">选择 GitLab Group，包含子 Group 中当前账号可访问的仓库，每个仓库保留独立 checkout。</p>
@@ -128,7 +128,7 @@ var ready=groupWorkspaces.filter(function(w){return w.status==='READY'});var cho
 if(inLogSetup()&&document.getElementById('workspace-log-step').dataset.workspaceId!==activeWorkspaceId){workspaceDesigner.showCreate(false);moveSourcePanel(false)}
 var options=ready.map(function(w){return '<option value="'+esc(w.id)+'">'+esc(workspaceLabel(w))+'</option>'}).join('')||'<option value="">暂无已就绪的 Workspace</option>';
 var select=document.getElementById('active-workspace');select.innerHTML=options;select.value=activeWorkspaceId;
-var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});var automationEnabled=Boolean(workspace&&workspace.automationEnabled!==false);var automationButton=document.getElementById('automation-toggle');automationButton.disabled=!workspace||automationBusy;automationButton.setAttribute('aria-checked',String(automationEnabled));document.getElementById('automation-label').textContent=automationBusy?'正在更新…':!workspace?'AI 自动读取日志：未配置':automationEnabled?'AI 自动读取日志：已开启':'AI 自动读取日志：已暂停';var projects=workspace?(workspace.repositories||[]):[];
+var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});var automationEnabled=Boolean(workspace&&workspace.automationEnabled!==false);var automationButton=document.getElementById('automation-toggle');automationButton.disabled=!workspace||automationBusy;automationButton.setAttribute('aria-checked',String(automationEnabled));document.getElementById('automation-label').textContent=automationBusy?'正在更新…':!workspace?'自动读取日志：未配置':automationEnabled?'自动读取日志：已开启':'自动读取日志：已暂停';var projects=workspace?(workspace.repositories||[]):[];
 var sources=dataSources.filter(function(source){return source.workspaceId===activeWorkspaceId});var tasks=(state.tasks||[]).filter(function(task){return task.workspaceId===activeWorkspaceId});
 if(!sources.some(function(source){return source.id===monitorSourceId})){monitorSourceId=sources[0]?sources[0].id:'';document.getElementById('history-panel').hidden=true;document.getElementById('history-result').textContent='';}var monitorSelect=document.getElementById('monitor-source');monitorSelect.innerHTML=sources.map(function(source){return '<option value="'+esc(source.id)+'">'+esc(formatLogSourceName(source))+'</option>'}).join('')||'<option value="">暂无数据源</option>';monitorSelect.value=monitorSourceId;document.getElementById('monitor-source-picker').hidden=sources.length<2;monitorSelect.disabled=historyBusy||sources.length===0;renderMonitor(sources.find(function(source){return source.id===monitorSourceId}));sharedSources.setWorkspace(activeWorkspaceId,Boolean(workspace&&workspace.status==='READY'));
 document.getElementById('stat-projects').textContent=projects.length;document.getElementById('stat-sources').textContent=sources.length;var scopedSummary=workspace&&state.overview&&state.overview.workspaceId===activeWorkspaceId?state.overview:null;
@@ -172,7 +172,7 @@ function taskOrigin(task,includeId){
 function updateRetryControl(){
   var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});
   var canRetry=detailTask&&['PENDING_IDENTIFICATION','FAILED','INVESTIGATION_PENDING','AWAITING_APPROVAL'].includes(detailTask.status)&&!detailTask.mergedIntoTaskId&&!(detailTask.approvals||[]).length;
-  document.getElementById('retry-investigation').disabled=!workspace||workspace.automationEnabled===false||!canRetry||retryingTask!==null;
+  document.getElementById('retry-investigation').disabled=!workspace||!canRetry||retryingTask!==null;
 }
 function renderTaskDetail(data){
 detailTask=data;updateRetryControl();
@@ -200,8 +200,7 @@ if(result.summary){
   return;
 }
 var lines=[];if(data.status==='PENDING_IDENTIFICATION')lines.push('报错仓库待识别',data.identificationReason||'尚无足够证据确认报错仓库。');else if(data.status==='INVESTIGATION_PENDING'){
-  var workspace=groupWorkspaces.find(function(w){return w.id===activeWorkspaceId});
-  lines.push(workspace&&workspace.automationEnabled===false?'自动调查已暂停，恢复后继续排队。':'已排队，等待调查进程领取。');
+  lines.push('已排队，等待调查进程领取。');
   if(result.errorCode)lines.push('上次调查错误：'+result.errorCode);
 }else if(data.status==='INVESTIGATING')lines.push('调查进程已领取任务，正在调查。');
 else lines.push(result.errorCode?'调查失败：'+result.errorCode:'尚无调查结论。');
@@ -342,7 +341,7 @@ document.getElementById('monitor-source-status').textContent=source?(configLabel
 document.getElementById('enable-source').hidden=!source||source.status==='ENABLED';
 var headline='';
 if(source){
-  if(paused)headline='AI 自动读取日志与调查已暂停';
+  if(paused)headline='自动日志读取已暂停';
   else if(sourceStatus[source.status])headline=sourceStatus[source.status];
   else if(ready)headline='正在检测 · '+(source.lagging?'正在追赶日志':'已追平日志');
   else headline=labels[source.consumerStatus]||'检测心跳已过期';

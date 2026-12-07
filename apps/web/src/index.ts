@@ -302,7 +302,7 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       const body = await readBody(req);
       if (typeof body.enabled !== "boolean") { sendJson(res, 400, { message: "enabled must be a boolean" }); return; }
       const result = await new WorkspaceAutomationService(runtime.prisma).set(runtime.userId, decodeURIComponent(automationPath[1]!), body.enabled);
-      sendJson(res, 200, { ok: true, ...result, message: result.automationEnabled ? "AI 自动读取日志与调查已启用，将从原消费位置继续。" : "已暂停当前 Workspace 的自动日志读取与 AI 调查。" });
+      sendJson(res, 200, { ok: true, ...result, message: result.automationEnabled ? "自动读取日志已启用，将从原消费位置继续。" : "自动读取日志已暂停，已有调查任务会继续分析。" });
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/sls/backfill") {
