@@ -11,7 +11,7 @@ if (taskId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.te
   throw new Error("QOLMESGPT_INVESTIGATION_TASK_ID must be a UUID");
 }
 const runtime = await createInvestigationRuntime(taskId);
-const client = new HttpHolmesClient(baseUrl, process.env.HOLMESGPT_API_KEY);
+const client = new HttpHolmesClient(baseUrl, process.env.HOLMESGPT_API_KEY, fetch, runtime.toolsFor);
 const owner = `investigator-${hostname()}-${randomUUID()}`;
 const controller = new AbortController();
 process.once("SIGINT", () => controller.abort());

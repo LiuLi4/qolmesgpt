@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { decryptSecret, loadCredentialKey } from "@qolmesgpt/security";
 import { PrismaSlsDetectionStore } from "../detection/prisma.js";
 import { resolveWorkloadOrigin } from "./workload-origin.js";
+import { createInvestigationTools } from "./agent-tools.js";
 import { prepareInvestigation } from "./context.js";
 import type { InvestigationJob } from "./prisma.js";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -57,5 +58,5 @@ export async function createInvestigationRuntime(claimTaskId?: string) {
     }
     return prepareInvestigation(job, sources, root, undefined, job.workspaceId ? openSnapshot(job) : undefined);
   }
-  return { prepare, store, close: () => prisma.$disconnect() };
+  return { prepare, store, toolsFor: (job: InvestigationJob) => createInvestigationTools(job, sources), close: () => prisma.$disconnect() };
 }

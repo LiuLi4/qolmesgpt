@@ -3,7 +3,7 @@ import { evidenceFields, evidenceIdOf } from "./evidence.js";
 import type { AliyunSlsAdapter } from "../integrations/sls/adapter.js";
 import type { EnabledSlsSource } from "../detection/prisma.js";
 
-interface Observation { at: string; run: string | null; check: string; phase: string; code: string; evidenceId: string }
+export interface Observation { at: string; run: string | null; check: string; phase: string; code: string; evidenceId: string }
 export interface BillScope {
   sourceId: string; projectId: string; merchant: string; date: string; tenant: string; environment: string; service: string;
   runs: Set<string>; lastFailure: Observation;

@@ -202,3 +202,52 @@ test("oversized source entries do not truncate a subsequent complete diagnostic 
   assert.deepEqual(result.evidence?.codeEvidence, ["bounded branch fact"]);
   assert.equal(result.evidence?.codeEvidenceIncomplete, true);
 });
+
+test("normal reporting entry point lets the model use a first observation to choose another query", async () => {
+  const executed: string[] = [];
+  let modelTurns = 0;
+  const client = new HttpHolmesClient("http://holmes", undefined, async (_url, init) => {
+    const body = JSON.parse(String(init?.body));
+    const schema = body.response_format.json_schema;
+    if (schema.name === "InvestigationQuery") {
+      modelTurns++;
+      if (modelTurns === 2) {
+        assert.match(body.ask, /new refund evidence/);
+        assert.match(body.ask, /REF-123/);
+      }
+      return Response.json({ analysis: { action: modelTurns === 1 ? "order" : "refund" } });
+    }
+    assert.match(body.ask, /verified refund outcome/);
+    return Response.json({ analysis: { summary: "s", rootCause: "r", proposedFix: "p", codeContext: [], confidence: "low" } });
+  }, () => ({
+    options: () => executed.length === 0 ? [{ id: "order", description: "order lookup" }] : executed.length === 1 ? [{ id: "refund", description: "REF-123" }] : [],
+    execute: async id => {
+      executed.push(id);
+      return { facts: { matched: 1 }, logs: [{ log: { msg: id === "order" ? "new refund evidence" : "verified refund outcome" } }] };
+    },
+  }));
+  const result = await client.investigate(job);
+  assert.deepEqual(executed, ["order", "refund"]);
+  assert.match(JSON.stringify(result.evidence?.selection), /agentQueries/);
+});
+
+test("billing fallback is recorded once when a planner selects an unavailable operation", async () => {
+  const { gatherAgentEvidence } = await import("../dist/investigation/agent-loop.js");
+  const executed: string[] = [];
+  const result = await gatherAgentEvidence(job, {
+    options: () => [{ id: "alipay_bill_lookup", description: "bill" }],
+    execute: async id => { executed.push(id); return { facts: { status: "not_configured" } }; },
+  }, async () => "unknown", new AbortController().signal);
+  assert.deepEqual(executed, ["alipay_bill_lookup"]);
+  assert.equal(result.actions[0]!.selectedBy, "default");
+  assert.equal(result.stop, "invalid_selection");
+});
+
+test("cancelling after a decision prevents both the requested query and the default billing lookup", async () => {
+  const { gatherAgentEvidence } = await import("../dist/investigation/agent-loop.js");
+  const controller = new AbortController();
+  await assert.rejects(gatherAgentEvidence(job, {
+    options: () => [{ id: "alipay_bill_lookup", description: "bill" }],
+    execute: async () => assert.fail("cancelled task queried data"),
+  }, async () => { controller.abort(); return "alipay_bill_lookup"; }, controller.signal), { name: "AbortError" });
+});

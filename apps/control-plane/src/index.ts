@@ -38,3 +38,5 @@ export type { RepositoryVersion } from "./investigation/repositories.js";
 
 export { WorkspaceLogSources, slsCredentials } from "./integrations/sls/workspace-sources.js";
 export { SlsRequestError } from "./integrations/sls/scope.js";
+
+export type { InvestigationTools, QueryOption } from "./investigation/agent-tools.js";
