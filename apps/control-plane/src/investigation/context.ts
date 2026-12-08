@@ -6,6 +6,8 @@ import { classifySlsError, createSlsClassifier } from "../integrations/sls/class
 import { AliyunSlsAdapter } from "../integrations/sls/adapter.js";
 import { packInvestigationEvidence, prioritizeEvidence, requestKey, evidenceCorrelation, evidenceFields, evidenceIdOf, completionLog } from "./evidence.js";
 import { repositoryAliases, referencedProjects, type goModulePins } from "./repository-leads.js";
+import { billScopes, followBill } from "./billing-followup.js";
+import { billAudit } from "./billing-audit.js";
 import { businessSearches, matchSearch, type LogSearch } from "./business-search.js";
 import { businessFields, correlationIdentity, logFields } from "../detection/aggregation.js";
 import { evidence, type EnabledSlsSource, type PrismaSlsDetectionStore } from "../detection/prisma.js";
@@ -45,6 +47,14 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
     return origins.get(scoped) ?? null;
   }
   const collection: { eligibleSources?: number; queries: number; sourcesQueried: number; rowsReturned: number; rowsCorrelated: number } = { queries: 0, sourcesQueried: 0, rowsReturned: 0, rowsCorrelated: 0 };
+  const scopes = billScopes(initialLogs);
+  const tracked = scopes.slice(0, 6);
+  const billingFollowups: Awaited<ReturnType<typeof followBill>>[] = [];
+  const billingAudits: Awaited<ReturnType<typeof billAudit>>[] = [];
+  function billingCoverage() {
+    return scopes.length ? { billingFollowups, billingAudits, omittedBillingScopes: scopes.length - tracked.length,
+      unqueriedBillingScopes: tracked.filter(s => !billingFollowups.some(r => s.sourceId === r.sourceId && s.merchant === r.merchant && s.date === r.date && s.tenant === r.tenant && s.environment === r.environment)).map(s => ({ merchant: s.merchant, date: s.date, sourceId: s.sourceId })) } : {};
+  }
   const queriedSources = new Set<string>();
   let remainingMs = 20_000;
   let incomplete = false;
@@ -150,6 +160,15 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
             diagnostics.push(`${source.id} (${source.project}/${source.logstore}): ${result.status}${result.errorCode ? ` (${result.errorCode})` : ""}; ${plan.kind}=${plan.id}; ±5min; limit=100; returned=${result.records.length}; correlated=${matched.length - before}`);
           }
         }
+        for (const scope of tracked.filter(s => s.sourceId === source.id)) {
+          const follow = await followBill(scope, source, adapter, row => lookup(source.id, row),
+            page => collection.queries + page < 60 ? end - Date.now() : 0);
+          billingFollowups.push(follow);
+          collection.queries += follow.queries;
+          collection.rowsReturned += follow.returned;
+          collection.rowsCorrelated += follow.correlated;
+          if (!["window_end", "observed_pass", "explicit_final_failure"].includes(follow.stop)) gap("账单后续状态取证范围受限：" + follow.stop);
+        }
         relatedLogs.push(...matched);
         const previous = preferred.size;
         discover?.(matched);
@@ -157,7 +176,11 @@ function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, a
       }
     } finally { remainingMs = Math.max(0, remainingMs - (Date.now() - start)); }
   }
-  return { collect, collection, errorEntries, sampledRequests: requests.length, get incomplete() { return incomplete; } };
+  async function finishBilling() {
+    for (const scope of tracked) billingAudits.push(await billAudit(job.workspaceId, scope));
+    return billingCoverage();
+  }
+  return { collect, collection, finishBilling, errorEntries, sampledRequests: requests.length, get incomplete() { return incomplete; } };
 }
 
 /** External systems often report a broad numeric result and a more specific symbolic subcode. */
@@ -229,7 +252,7 @@ export async function prepareInvestigation(job: InvestigationJob, sources: Prism
   }
   // Both loops are bounded: at most 60 SLS queries * 100 records plus 200 stored events.
   // Leave the final budget decision to the shared packer so no intermediate slice silently drops evidence.
-  relatedLogs.unshift({ contextDiagnostics: diagnostics, logCollection: collector.collection, sampledRequests, note: "Context is bounded; empty results do not prove absence of errors." });
+  relatedLogs.unshift({ contextDiagnostics: diagnostics, ...await collector.finishBilling(), logCollection: collector.collection, sampledRequests, note: "Context is bounded; empty results do not prove absence of errors." });
   return { ...job, relatedLogs: relatedLogs as InvestigationJob["relatedLogs"], codeEvidence };
 }
 
@@ -419,6 +442,6 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
   }
   if (versions.some((v) => v.errorCode === "REPOSITORY_BUDGET_EXCEEDED")) diagnostics.push("关联仓调查达到仓库数量或时间上限，证据不完整。");
   if (!leads.size) diagnostics.push("未发现指向其他已保存仓库的调用或同请求证据。");
-  logs.unshift({ contextDiagnostics: diagnostics, logCollection: collector.collection, sampledRequests: collector.sampledRequests, note: "关联关系只说明调查路径，根因仍需代码与错误日志共同支持。" });
+  logs.unshift({ contextDiagnostics: diagnostics, ...await collector.finishBilling(), logCollection: collector.collection, sampledRequests: collector.sampledRequests, note: "关联关系只说明调查路径，根因仍需代码与错误日志共同支持。" });
   return { ...job, relatedLogs: logs as InvestigationJob["relatedLogs"], repositoryVersions: versions, codeEvidence: [...structureEvidence, ...codeEvidence], evidenceIncomplete: evidenceIncomplete || collector.incomplete };
 }

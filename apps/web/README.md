@@ -70,3 +70,18 @@ HTTP GitLab 实例会明文传输授权码、Token 和代码，应在已确认�
 日志 Worker 启动时和运行期间每小时检查一次本地数据库，即使 Workspace 暂停自动读取日志也会执行。默认保留 30 天，可在日志 Worker 的环境中设置 `QOLMESGPT_RETENTION_DAYS` 为正整数，重启后生效。
 
 任务从最后一次更新起计时。新增关联错误或生成新结论会刷新保留期。到期后删除任务、结论和本地关联的审批、修复及队列记录。错误日志至少从入库起保留相同天数，并在引用它的任务保留期间作为调查证据保存。清理按批次执行。原始日志遵循阿里云 SLS 的保留期。
+
+### 账单调查的后续状态与原件核对
+
+调查 Worker 按日志源、报错仓、服务、环境、租户、商户和账单日追踪。每次最多核对 6 组，从各组最近一次已存失败顺序查询后续 7 天内的 SLS 日志（截至调查时刻，每组最多 3 页，每页 100 行）。报告记录查询截止时间、首个可确认的成功或显式最终失败，以及未见最终状态时最后一条有据可查的记录。
+
+使用账单业务库的只读账号时，在调查 Worker 环境设置以下四项，然后重启 Worker：
+
+| 变量 | 取值 |
+| --- | --- |
+| `QOLMES_BILL_AUDIT_URL` | 对应业务库的 PostgreSQL 只读连接串，由部署环境注入 |
+| `QOLMES_BILL_AUDIT_WORKSPACE` | 授权 Workspace UUID |
+| `QOLMES_BILL_AUDIT_PROJECT` | 报错仓库的 QolmesGPT 项目 UUID |
+| `QOLMES_BILL_EXECUTION_ENV` | 业务库中的执行环境，如 `prod` |
+
+查询按运行编号、租户、商户、账单日和环境限定，只需读取 `right_bill_sync_run`、`right_bill_sync_attempt`、`right_bill_delivery_check`、`right_bill_batch` 和 `right_bill_original_object` 用于关联的字段与统计。对原件表使用定位字段、摘要、大小和原件内容列，在数据库内校验至多 8 MiB 的原件摘要。原件字节不会发给模型。调查比较当次批次的声明与解析行数、预期与观测笔数，并核对归档摘要、原件字节摘要与批次摘要。逐笔重解析或外部对象存储原件仍需独立证据。未配置、无记录或读取失败会分别进入报告。
