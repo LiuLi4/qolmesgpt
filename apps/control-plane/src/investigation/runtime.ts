@@ -1,11 +1,12 @@
 import type { GitLabApi } from "../integrations/gitlab/types.js";
-import { snapshotRepository } from "./repositories.js";
+import { snapshotRepository, type RepositoryVersion } from "./repositories.js";
 import { gitBeakerApiFactory } from "../integrations/gitlab/gitbeaker.js";
 import { parseEncryptedSecret } from "../integrations/gitlab/types.js";
 import { fileURLToPath } from "node:url";
 import { decryptSecret, loadCredentialKey } from "@qolmesgpt/security";
 import { PrismaSlsDetectionStore } from "../detection/prisma.js";
 import { resolveWorkloadOrigin } from "./workload-origin.js";
+import { createInvestigationTools } from "./agent-tools.js";
 import { prepareInvestigation } from "./context.js";
 import type { InvestigationJob } from "./prisma.js";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -14,10 +15,14 @@ import { PrismaInvestigationStore } from "./prisma.js";
 
 /** Bound SDK rate-limit/backoff waits as well as its underlying request timeout. */
 export async function readInvestigationProject(api: GitLabApi, projectId: string, timeoutMs = 10_000) {
+  return withinRepositoryBudget(api.getProject!(projectId), timeoutMs);
+}
+
+async function withinRepositoryBudget<T>(work: Promise<T>, timeoutMs: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      api.getProject!(projectId),
+      work,
       new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("REPOSITORY_API_TIMEOUT")), timeoutMs); }),
     ]);
   } finally { if (timer) clearTimeout(timer); }
@@ -31,7 +36,7 @@ export async function createInvestigationRuntime(claimTaskId?: string) {
   const { keys } = await loadCredentialKey();
   const sources = new PrismaSlsDetectionStore(prisma, keys);
   const root = process.env.QOLMESGPT_WORKSPACE_ROOT ?? fileURLToPath(new URL("../../../web/.qolmesgpt-workspaces/", import.meta.url));
-  const openSnapshot = (job: InvestigationJob) => async (repo: NonNullable<InvestigationJob["repositories"]>[number], jobDeadline = Infinity) => {
+  const openSnapshot = (job: InvestigationJob) => async (repo: NonNullable<InvestigationJob["repositories"]>[number], jobDeadline = Infinity, revision?: string) => {
     const deadline = Math.min(jobDeadline, Date.now() + 20_000);
     if (!job.workspaceId || !repo.branch) throw new Error("REPOSITORY_CONFIGURATION_MISSING");
     const link = await prisma.workspaceRepository.findFirst({ where: { workspaceId: job.workspaceId, projectId: repo.id, active: true }, include: { project: { include: { connection: true } }, workspace: { include: { group: true } } } });
@@ -43,7 +48,13 @@ export async function createInvestigationRuntime(claimTaskId?: string) {
     if (remaining <= 0) throw new Error("REPOSITORY_BUDGET_EXCEEDED");
     const project = await readInvestigationProject(api, link.project.externalProjectId, Math.min(10_000, remaining));
     if (project.pathWithNamespace !== repo.projectPath) throw new Error("REPOSITORY_IDENTITY_CHANGED");
-    return snapshotRepository(root, { projectId: repo.id, projectPath: repo.projectPath, branch: repo.branch, remoteUrl: project.remoteUrl ?? `${project.webUrl}.git`, instanceUrl: link.project.connection.instanceUrl, token, deadline });
+    let resolvedRevision: string | undefined;
+    const resolutionBudget = Math.min(3_000, deadline - Date.now());
+    if (revision && revision.length < 40 && api.getCommitSha && resolutionBudget > 0) {
+      try { resolvedRevision = await withinRepositoryBudget(api.getCommitSha(link.project.externalProjectId, revision), resolutionBudget); }
+      catch { /* The snapshot records the actual branch SHA if the declared pin cannot be read. */ }
+    }
+    return snapshotRepository(root, { projectId: repo.id, projectPath: repo.projectPath, branch: repo.branch, remoteUrl: project.remoteUrl ?? `${project.webUrl}.git`, instanceUrl: link.project.connection.instanceUrl, token, deadline, revision, resolvedRevision });
   };
   const store = new PrismaInvestigationStore(prisma, claimTaskId);
   async function prepare(job: InvestigationJob, owner: string) {
@@ -57,5 +68,29 @@ export async function createInvestigationRuntime(claimTaskId?: string) {
     }
     return prepareInvestigation(job, sources, root, undefined, job.workspaceId ? openSnapshot(job) : undefined);
   }
-  return { prepare, store, close: () => prisma.$disconnect() };
+  function toolsFor(job: InvestigationJob & { repositoryVersions?: readonly RepositoryVersion[] }) {
+    return createInvestigationTools(job, sources, undefined, async (projectId, marker, signal) => {
+      const repo = job.repositories?.find(item => item.id === projectId);
+      const expected = job.repositoryVersions?.find(item => item.projectId === projectId && item.status === "READ")?.commitSha;
+      if (!repo || !expected) return { status: "code_unavailable", projectId, marker };
+      signal.throwIfAborted();
+      const snapshot = await openSnapshot(job)(repo, Date.now() + 8_000, expected);
+      try {
+        signal.throwIfAborted();
+        if (snapshot.version.commitSha !== expected) return { status: "recorded_commit_unavailable", projectId, marker, commitSha: expected };
+        const locations = (await snapshot.search([marker])).slice(0, 24);
+        const conditions = [];
+        let remaining = 8_000;
+        for (const condition of await snapshot.structure?.([marker], false) ?? []) {
+          const length = JSON.stringify(condition).length;
+          if (length > remaining) continue;
+          conditions.push(condition);
+          remaining -= length;
+        }
+        signal.throwIfAborted();
+        return { status: locations.length ? "matched" : "no_match", projectId, marker, commitSha: expected, locations, conditions };
+      } finally { await snapshot.close(); }
+    });
+  }
+  return { prepare, store, toolsFor, close: () => prisma.$disconnect() };
 }

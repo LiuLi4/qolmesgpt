@@ -21,12 +21,14 @@ export interface SourceFact {
   line: number;
   symbol: string;
   kind: "test declaration" | "matching condition" | "symbol definition" | "literal reference";
-  steps?: { line: number; kind: string; identifiers: string[]; operators?: string[] }[];
+  /** When the hit sits in an if body, which arm of the enclosing condition reaches it. */
+  arm?: "consequence" | "alternative";
+  steps?: { line: number; kind: string; identifiers: string[]; operators?: string[]; literals?: string[] }[];
   calls?: string[];
   durations?: { line: number; name: string; amount: number; unit: string }[];
 }
 
-/** Only export syntax roles and identifiers. Source lines, comments and arbitrary literal values stay local. */
+/** Export syntax roles, identifiers and common condition sentinels. Raw source and arbitrary literals stay local. */
 export async function inspectSource(file: string, source: string, hits: { line: number; term: string }[], definitions: boolean, deadline: number): Promise<SourceFact[]> {
   const grammar = grammars[extname(file)];
   if (!grammar || Buffer.byteLength(source) > 240_000 || Date.now() >= deadline) return [];
@@ -68,11 +70,17 @@ export async function inspectSource(file: string, source: string, hits: { line: 
 function describe(leaf: Node, hit: { line: number; term: string }, file: string, definitions: boolean, deadline: number): SourceFact | undefined {
   let fn: Node | null = leaf;
   let guard: Node | null = null;
+  let arm: SourceFact["arm"];
   for (; fn && !functions.includes(fn.type); fn = fn.parent) {
     if (/comment/.test(fn.type)) return;
     if (!guard && fn.type === "if_statement") {
       const condition = fn.childForFieldName("condition");
+      const consequence = fn.childForFieldName("consequence");
+      const alternative = fn.childForFieldName("alternative");
       if (condition && condition.startIndex <= leaf.startIndex && condition.endIndex >= leaf.endIndex) guard = fn;
+      // An error literal is usually emitted inside the guarded body, not in the condition itself.
+      else if (consequence && consequence.startIndex <= leaf.startIndex && consequence.endIndex >= leaf.endIndex) { guard = fn; arm = "consequence"; }
+      else if (alternative && alternative.startIndex <= leaf.startIndex && alternative.endIndex >= leaf.endIndex) { guard = fn; arm = "alternative"; }
     }
   }
   if (!fn || fn.hasError) return;
@@ -83,7 +91,7 @@ function describe(leaf: Node, hit: { line: number; term: string }, file: string,
   const isTest = /(?:^|\/)(?:tests?|__tests__)(?:\/|_)|_test\.go$|(?:Test|Tests)\.java$|\.(?:test|spec)\.[jt]sx?$|_test\.py$/i.test(file);
   if (isTest) return !definitions && /^(?:Test|test)/.test(name) ? { line: declaration, symbol: name, kind: "test declaration" } : undefined;
   if (definitions && !(name === hit.term && declarationName?.startIndex === leaf.startIndex)) return;
-  const fact: SourceFact = { line: definitions ? declaration : hit.line, symbol: name, kind: definitions ? "symbol definition" : guard ? "matching condition" : "literal reference" };
+  const fact: SourceFact = { line: definitions ? declaration : hit.line, symbol: name, kind: definitions ? "symbol definition" : guard ? "matching condition" : "literal reference", ...(arm ? { arm } : {}) };
   if (!definitions && !guard) {
     let parent = leaf.parent;
     while (parent && parent.id !== fn.id && !["statement_list", "block"].includes(parent.type)) {
@@ -96,6 +104,7 @@ function describe(leaf: Node, hit: { line: number; term: string }, file: string,
     return fact;
   }
   const scope = guard ?? fn;
+  const skipArm = arm === "consequence" ? scope.childForFieldName("alternative") : arm === "alternative" ? scope.childForFieldName("consequence") : null;
   fact.steps = [];
   const calls = new Set<string>();
   let visited = 0;
@@ -112,10 +121,14 @@ function describe(leaf: Node, hit: { line: number; term: string }, file: string,
         if (called && called.length >= 8 && calls.size < 12) calls.add(called);
       }
       const operators = value.descendantsOfType(["!", "!=", "==", "===", "!==", "<", ">", "<=", ">=", "&&", "||", "not"]).slice(0, 16).map(op => op!.type);
-      if (ids.length) fact.steps!.push({ line: node.startPosition.row + 1, kind: condition ? "condition" : node.type, identifiers: ids, ...(operators?.length ? { operators } : {}) });
+      const literals = condition ? [...new Set([
+        condition, ...condition.descendantsOfType(["int_literal", "integer", "decimal_integer_literal", "number", "true", "false", "nil", "null", "none"]),
+      ].map(candidate => candidate?.text ?? "").filter(value => /^(?:0|1|true|false|nil|null|None|True|False)$/.test(value)))].slice(0, 8) : [];
+      if (ids.length || literals.length) fact.steps!.push({ line: node.startPosition.row + 1, kind: condition ? "condition" : node.type, identifiers: ids,
+        ...(operators.length ? { operators } : {}), ...(literals.length ? { literals } : {}) });
       if (!condition) return;
     }
-    for (const child of node.namedChildren) if (child && child.id !== condition?.id) collect(child, depth + 1);
+    for (const child of node.namedChildren) if (child && child.id !== condition?.id && child.id !== skipArm?.id) collect(child, depth + 1);
   }
   // Include the immediately preceding calls within this function; proximity is not a call edge.
   if (guard) {

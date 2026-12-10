@@ -114,7 +114,7 @@ export function packInvestigationEvidence(values: readonly unknown[], maxCharact
       try { JSON.parse(fields.content); } catch { log.content = compact(fields.content); }
     }
     if (JSON.stringify(log) !== JSON.stringify(fields)) compactedLogs++;
-    const provenance = entry.eventId ? "stored-event" : entry.provenance === "sls-context" ? "sls-context" : undefined;
+    const provenance = entry.eventId ? "stored-event" : entry.provenance === "sls-context" || entry.provenance === "sls-business-context" ? entry.provenance : undefined;
     const record = { evidenceId, provenance, sourceId: entry.sourceId, originProjectId: entry.originProjectId, timestamp: time(value), requestKey: requestKey(value), traceId, requestId, log };
     const length = JSON.stringify(record).length + 1;
     if (size + length > maxCharacters || records.length >= maxRecords) {

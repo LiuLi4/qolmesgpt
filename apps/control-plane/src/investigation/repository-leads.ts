@@ -36,6 +36,14 @@ export function referencedProjects(text: string, aliases: ReadonlyMap<string, st
   return found;
 }
 
+/** Recognize runtime relationship candidates only in call sites and explicit configuration. */
+export function serviceReferenceKind(text: string): "http" | "grpc" | "mq" | undefined {
+  if (/^\s*(?:\/\/|#|\*|<!--)/.test(text)) return;
+  if (/\b(?:grpc\.Dial(?:Context)?|grpc\.NewClient)\s*\(|\bgrpc:\/\//i.test(text)) return "grpc";
+  if (/\b(?:\w*topic\w*|consumer[_-]?group)\s*["']?\s*[:=]|\b(?:publish|subscribe|produce)\s*\(/i.test(text)) return "mq";
+  if (/(?:@FeignClient\s*\(|\b(?:fetch|axios\.create|SetBaseURL|NewRequest(?:WithContext)?)\s*\(|\b[\w.-]*(?:upstream|downstream|endpoint|service[_-]?url|base[_-]?url|target[_-]?host)[\w.-]*\s*["']?\s*[:=])/i.test(text)) return "http";
+}
+
 /** A Go pseudo-version identifies a revision. Other version forms do not establish a commit. */
 export function goModulePins(manifest: string, host: string, aliases: ReadonlyMap<string, string>) {
   const pins = new Map<string, { revision: string; location: string }>();

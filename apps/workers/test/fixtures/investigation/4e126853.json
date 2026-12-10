@@ -1,0 +1,251 @@
+{
+  "case": "4e126853",
+  "baseline": {
+    "requestCount": 5,
+    "logCollection": {
+      "queries": 13,
+      "rowsReturned": 29,
+      "rowsCorrelated": 16,
+      "sourcesQueried": 1,
+      "eligibleSources": 1
+    },
+    "confidence": "medium"
+  },
+  "events": [
+    {
+      "eventId": "failure-1",
+      "timestamp": "2026-01-02T00:00:00+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "deadline",
+        "run_id": "run-1",
+        "merchant_id": "merchant-1",
+        "source_environment": "environment-a",
+        "bill_date": "2025-12-31",
+        "check_status": "FAIL",
+        "error_code": "YESTERDAY_PAYMENT_ROWS_EMPTY"
+      }
+    },
+    {
+      "eventId": "failure-2",
+      "timestamp": "2026-01-02T16:30:01+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "daily",
+        "run_id": "run-2",
+        "merchant_id": "merchant-1",
+        "source_environment": "environment-a",
+        "bill_date": "2026-01-01",
+        "check_status": "FAIL",
+        "error_code": "YESTERDAY_PAYMENT_ROWS_EMPTY"
+      }
+    },
+    {
+      "eventId": "failure-3",
+      "timestamp": "2026-01-02T16:30:01+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "daily",
+        "run_id": "run-3",
+        "merchant_id": "merchant-2",
+        "source_environment": "environment-a",
+        "bill_date": "2026-01-01",
+        "check_status": "FAIL",
+        "error_code": "EXPECTED_REFUND_MISSING"
+      }
+    },
+    {
+      "eventId": "failure-4",
+      "timestamp": "2026-01-02T16:45:02+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "retry",
+        "run_id": "run-4",
+        "merchant_id": "merchant-1",
+        "source_environment": "environment-a",
+        "bill_date": "2026-01-01",
+        "check_status": "FAIL",
+        "error_code": "YESTERDAY_PAYMENT_ROWS_EMPTY"
+      }
+    },
+    {
+      "eventId": "failure-5",
+      "timestamp": "2026-01-02T16:45:02+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "retry",
+        "run_id": "run-5",
+        "merchant_id": "merchant-2",
+        "source_environment": "environment-a",
+        "bill_date": "2026-01-01",
+        "check_status": "FAIL",
+        "error_code": "EXPECTED_REFUND_MISSING"
+      }
+    }
+  ],
+  "context": [
+    {
+      "evidenceId": "context-1",
+      "timestamp": "2026-01-02T00:00:00.844000+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_schedule",
+        "status": "failed",
+        "phase": "deadline",
+        "bill_date": "2025-12-31",
+        "error_code": "AUTOMATIC_DELIVERY_INCOMPLETE"
+      }
+    },
+    {
+      "evidenceId": "context-2",
+      "timestamp": "2026-01-02T16:30:01.091000+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_schedule",
+        "status": "failed",
+        "phase": "daily",
+        "bill_date": "2026-01-01",
+        "error_code": "AUTOMATIC_DELIVERY_INCOMPLETE"
+      }
+    },
+    {
+      "evidenceId": "context-3",
+      "timestamp": "2026-01-02T16:45:02.651000+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_schedule",
+        "status": "failed",
+        "phase": "retry",
+        "bill_date": "2026-01-01",
+        "error_code": "AUTOMATIC_DELIVERY_INCOMPLETE"
+      }
+    },
+    {
+      "evidenceId": "context-4",
+      "timestamp": "2026-01-02T16:30:01.090000+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "daily",
+        "run_id": "run-3",
+        "merchant_id": "merchant-2",
+        "source_environment": "environment-a",
+        "bill_date": "2026-01-01",
+        "check_status": "FAIL",
+        "error_code": "EXPECTED_REFUND_MISSING"
+      }
+    },
+    {
+      "evidenceId": "context-6",
+      "timestamp": "2026-01-02T16:45:02.650000+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "retry",
+        "run_id": "run-5",
+        "merchant_id": "merchant-2",
+        "source_environment": "environment-a",
+        "bill_date": "2026-01-01",
+        "check_status": "FAIL",
+        "error_code": "EXPECTED_REFUND_MISSING"
+      }
+    },
+    {
+      "evidenceId": "context-8",
+      "timestamp": "2026-01-02T00:00:00.843000+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "deadline",
+        "run_id": "run-1",
+        "merchant_id": "merchant-1",
+        "source_environment": "environment-a",
+        "bill_date": "2025-12-31",
+        "check_status": "FAIL",
+        "error_code": "YESTERDAY_PAYMENT_ROWS_EMPTY"
+      }
+    },
+    {
+      "evidenceId": "context-11",
+      "timestamp": "2026-01-02T16:30:01.090000+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "daily",
+        "run_id": "run-2",
+        "merchant_id": "merchant-1",
+        "source_environment": "environment-a",
+        "bill_date": "2026-01-01",
+        "check_status": "FAIL",
+        "error_code": "YESTERDAY_PAYMENT_ROWS_EMPTY"
+      }
+    },
+    {
+      "evidenceId": "context-13",
+      "timestamp": "2026-01-02T16:45:02.651000+00:00",
+      "sourceId": "billing-source",
+      "originProjectId": "billing-repo",
+      "log": {
+        "service": "billing-worker",
+        "event": "alipay_automatic_delivery",
+        "trigger": "scheduled",
+        "phase": "retry",
+        "run_id": "run-4",
+        "merchant_id": "merchant-1",
+        "source_environment": "environment-a",
+        "bill_date": "2026-01-01",
+        "check_status": "FAIL",
+        "error_code": "YESTERDAY_PAYMENT_ROWS_EMPTY"
+      }
+    }
+  ],
+  "expected": {
+    "errorCodes": [
+      "EXPECTED_REFUND_MISSING",
+      "YESTERDAY_PAYMENT_ROWS_EMPTY"
+    ],
+    "missingEvidence": [
+      "billing_audit_not_configured",
+      "upstream_delivery_result_missing"
+    ],
+    "confidenceMax": "medium"
+  }
+}

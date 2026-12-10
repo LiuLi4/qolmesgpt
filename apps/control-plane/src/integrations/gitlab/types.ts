@@ -41,6 +41,7 @@ export interface GitLabMembership {
 export interface GitLabApi {
   currentUser(): Promise<GitLabUser>;
   getProject?(projectId: string): Promise<GitLabProjectSummary>;
+  getCommitSha?(projectId: string, revision: string): Promise<string>;
   listBranches?(projectId: string, page?: number): Promise<GitLabPage<{ name: string; commitSha: string }>>;
   getBranch?(projectId: string, branch: string): Promise<{ name: string; commitSha: string }>;
   getGroup(groupId: string): Promise<GitLabGroupSummary>;

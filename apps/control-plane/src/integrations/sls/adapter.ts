@@ -19,9 +19,9 @@ function validateConfig(config: SlsConfig): void {
   }
 }
 
-function validateRange(range: BoundedRange, limit: number): void {
+function validateRange(range: BoundedRange, limit: number, maxRange = MAX_RANGE_MS): void {
   if (!(range.from instanceof Date) || !(range.to instanceof Date) || !Number.isFinite(range.from.getTime()) || !Number.isFinite(range.to.getTime()) || range.to <= range.from) throw new Error("SLS read range must be a valid positive interval");
-  if (range.to.getTime() - range.from.getTime() > MAX_RANGE_MS) throw new Error("SLS read range cannot exceed 15 minutes");
+  if (range.to.getTime() - range.from.getTime() > maxRange) throw new Error("SLS read range cannot exceed " + maxRange / 60_000 + " minutes");
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new Error(`SLS read limit must be between 1 and ${MAX_LIMIT}`);
 }
 
@@ -64,11 +64,29 @@ export class AliyunSlsAdapter implements SlsAdapter {
   }
 
   async search(config: SlsConfig, query: string, range: BoundedRange, limit: number, timeoutMs?: number): Promise<DataSourceReadTestResult<SlsLogRecord>> {
+    return this.searchPage(config, query, range, limit, 0, true, MAX_RANGE_MS, timeoutMs);
+  }
+
+  async businessContext(config: SlsConfig, phrases: readonly string[], range: BoundedRange, limit: number, timeoutMs: number) {
+    if (!phrases.length || phrases.length > 2 || phrases.some(phrase => !/^[A-Za-z0-9_.:/-]{1,200}$/.test(phrase))) {
+      throw new Error("Invalid scoped business query");
+    }
+    const query = phrases.map(phrase => `"${phrase}"`).join(" AND ");
+    return this.searchPage(config, query, range, limit, 0, true, 86_400_000, timeoutMs);
+  }
+
+  async billingHistory(config: SlsConfig, merchant: string, date: string, range: BoundedRange, page: number, timeoutMs: number) {
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(merchant) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(page) || page < 0 || page >= 3)
+      throw new Error("Invalid scoped billing history query");
+    return this.searchPage(config, `"${merchant}" AND "${date}" AND "alipay_automatic_delivery"`, range, 100, page * 100, false, 7 * 86_400_000, timeoutMs);
+  }
+
+  private async searchPage(config: SlsConfig, query: string, range: BoundedRange, limit: number, offset: number, reverse: boolean, maxRange: number, timeoutMs?: number): Promise<DataSourceReadTestResult<SlsLogRecord>> {
     try {
       validateConfig(config);
-      validateRange(range, limit);
+      validateRange(range, limit, maxRange);
       const client = this.clientFactory.create(config);
-      const search = { query, line: limit, offset: 0, reverse: true };
+      const search = { query, line: limit, offset, reverse };
       const result = await client.getLogs(config.project, config.logstore, range.from, range.to, search, timeoutMs);
       const records = recordsFromResponse(result).slice(0, limit).map(row =>
         Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith(workloadPrefix))));

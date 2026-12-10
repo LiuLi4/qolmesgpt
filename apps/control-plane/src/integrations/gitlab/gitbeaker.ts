@@ -25,6 +25,10 @@ export class GitBeakerApi implements GitLabApi {
     return { name: result.name, commitSha: result.commit.id };
   }
 
+  async getCommitSha(projectId: string, revision: string) {
+    return (await this.client.Commits.show(projectId, revision)).id;
+  }
+
   async currentUser(): Promise<GitLabUser> {
     const user = await this.client.Users.showCurrentUser();
     return { id: user.id, username: user.username, name: user.name };

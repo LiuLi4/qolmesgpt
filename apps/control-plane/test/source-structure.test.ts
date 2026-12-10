@@ -31,3 +31,41 @@ test("only referenced named durations accompany a candidate definition", async (
   assert.deepEqual(fact?.durations, [{ line: 2, name: "cacheGrace", amount: 3, unit: "Minute" }]);
   assert.ok(fact.steps?.[0]?.operators?.includes("!"));
 });
+
+test("a literal inside a guard body keeps the enclosing condition", async () => {
+  const source = [
+    "package ledger",
+    "",
+    "func checkMerchantDay(row Row, out *Result) {",
+    "\tif len(row.Payments) == 0 {",
+    "\t\tout.Issues = append(out.Issues, Issue{Code: \"YESTERDAY_PAYMENT_ROWS_EMPTY\"})",
+    "\t}",
+    "}",
+  ].join("\n");
+  const [fact] = await inspectSource("ledger/postcheck.go", source, [{ line: 5, term: "YESTERDAY_PAYMENT_ROWS_EMPTY" }], false, Date.now() + 4_000);
+  assert.equal(fact?.kind, "matching condition");
+  assert.equal(fact?.symbol, "checkMerchantDay");
+  assert.equal(fact?.arm, "consequence");
+  assert.ok(fact?.steps?.some((step) => step.kind === "condition" && step.identifiers.includes("Payments") && step.operators?.includes("==")));
+  assert.ok(fact?.steps?.some((step) => step.identifiers.includes("append")));
+  assert.doesNotMatch(JSON.stringify(fact), /YESTERDAY_PAYMENT_ROWS_EMPTY/);
+});
+
+test("an else branch reports the alternative arm without the other branch", async () => {
+  const source = [
+    "package ledger",
+    "",
+    "func checkMerchantDay(row Row, out *Result) {",
+    "\tif len(row.Payments) > 0 {",
+    "\t\tout.ok()",
+    "\t} else {",
+    "\t\tout.Issues = append(out.Issues, Issue{Code: \"YESTERDAY_PAYMENT_ROWS_EMPTY\"})",
+    "\t}",
+    "}",
+  ].join("\n");
+  const [fact] = await inspectSource("ledger/postcheck.go", source, [{ line: 7, term: "YESTERDAY_PAYMENT_ROWS_EMPTY" }], false, Date.now() + 4_000);
+  assert.equal(fact?.kind, "matching condition");
+  assert.equal(fact?.arm, "alternative");
+  assert.ok(fact?.steps?.some((step) => step.kind === "condition" && step.identifiers.includes("Payments")));
+  assert.ok(!fact?.steps?.some((step) => step.identifiers.includes("ok")));
+});

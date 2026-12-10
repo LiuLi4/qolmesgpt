@@ -17,7 +17,7 @@ const exec = promisify(execFile);
 function object(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
 
 type Repo = NonNullable<InvestigationJob["repositories"]>[number];
-type OpenSnapshot = (repo: Repo, deadline?: number) => Promise<RepositorySnapshot>;
+type OpenSnapshot = (repo: Repo, deadline?: number, revision?: string) => Promise<RepositorySnapshot>;
 
 /** A shared per-job budget lets newly discovered dependencies take precedence over unrelated sources. */
 function logCollector(job: InvestigationJob, sources: PrismaSlsDetectionStore, adapter: AliyunSlsAdapter, relatedLogs: unknown[], diagnostics: string[], deadline = Infinity, initialLogs: readonly unknown[] = job.relatedLogs) {
@@ -295,14 +295,14 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
     try {
       if (!openSnapshot) throw new Error("REPOSITORY_CONFIGURATION_MISSING");
       if (Date.now() >= deadline) throw new Error("REPOSITORY_BUDGET_EXCEEDED");
-      snapshot = await openSnapshot(repo, deadline);
+      snapshot = await openSnapshot(repo, deadline, declaredPins.get(repo.id)?.revision);
       const own = logs.filter((log) => object(log).originProjectId === repo.id);
       const terms = searchTerms(repo.id === originId ? job.errorEvidence : {}, own.length ? own : logs);
       const version: RepositoryVersion = { ...snapshot.version, reason, diagnosticMatches: [] };
       versions.push(version);
       try {
         const locations = await snapshot.search(terms);
-        codeEvidence.push(`Repository ${repo.projectPath} @ ${version.commitSha}; ${reason}; matching locations: ${JSON.stringify(locations)}`);
+        codeEvidence.push(`Repository ${repo.projectPath} @ ${version.commitSha}; ${reason}; matching locations (${Math.min(locations.length, 24)} of ${locations.length}): ${JSON.stringify(locations.slice(0, 24))}`);
       } catch (error) {
         version.errorCode = errorClassification(error);
         diagnostics.push(`${repo.projectPath}: ${version.errorCode}; code location search incomplete`);
@@ -317,6 +317,7 @@ async function prepareBoundInvestigation(job: InvestigationJob, originId: string
         const candidates = new Map([...searchAliases].filter(([, id]) => !visited.has(id)));
         try {
           const references = await snapshot.references(candidates, () => { version.errorCode = "REPOSITORY_REFERENCE_LIMIT"; });
+          version.serviceReferences = references.filter(ref => ref.kind).slice(0, 20);
           for (const ref of references) addLead(ref.projectId, `仓内引用 ${repo.projectPath}@${version.commitSha} ${ref.location}`);
         } catch (error) {
           version.errorCode = errorClassification(error);
